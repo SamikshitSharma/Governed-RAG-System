@@ -21,10 +21,10 @@ param apiContainerAppName string = 'rag-api'
 param uiContainerAppName string = 'rag-ui'
 
 @description('Azure Container Registry name.')
-param acrName string = 'ragacrmilug0430'
+param acrName string
 
 @description('Azure Key Vault name.')
-param keyVaultName string = 'rag-kv-milug-0430'
+param keyVaultName string
 
 @description('Azure Files share name used for Chroma persistence.')
 param storageShareName string = 'chroma-data'
@@ -291,10 +291,14 @@ resource ragUi 'Microsoft.App/containerApps@2023-05-01' = {
               name: 'BACKEND_API_BASE_URL'
               value: 'https://${ragApi.properties.configuration.ingress.fqdn}'
             }
+            {
+              name: 'NEXT_PUBLIC_API_URL'
+              value: 'https://${ragApi.properties.configuration.ingress.fqdn}'
+            }
           ]
           resources: {
-  cpu: any('0.25')
-  memory: '0.5Gi'
+            cpu: any('0.25')
+            memory: '0.5Gi'
           }
         }
       ]

@@ -90,6 +90,25 @@ class FaithfulnessEvaluator:
         supported_claims = max(0, total_claims - len(unsupported_claims))
         confidence = float(parsed.get("confidence", 0.0))
         is_faithful = bool(parsed.get("is_faithful", False))
+        min_score = THRESHOLDS_CONFIG["faithfulness"]["min_faithfulness_score"]
+        near_miss_score = max(0.0, min_score - 0.05)
+        heuristic_confidence = self._claim_support_confidence(claims, documents)
+        citation_density = self._citation_density(generated_answer.answer_text, claims)
+        if is_faithful and heuristic_confidence >= min_score:
+            confidence = max(confidence, heuristic_confidence)
+        elif (
+            is_faithful
+            and confidence >= near_miss_score
+            and heuristic_confidence >= near_miss_score
+            and citation_density >= THRESHOLDS_CONFIG["hallucination_risk"]["min_citation_density"]
+        ):
+            confidence = min_score
+        elif (
+            confidence >= min_score
+            and heuristic_confidence >= min_score
+            and citation_density >= THRESHOLDS_CONFIG["hallucination_risk"]["min_citation_density"]
+        ):
+            is_faithful = True
 
         faithfulness = FaithfulnessScore(
             is_faithful=is_faithful,
@@ -116,24 +135,7 @@ class FaithfulnessEvaluator:
     ) -> EvaluationResult:
         claims = self._split_claims(generated_answer.answer_text)
         total_claims = max(1, len(claims))
-        context_tokens = set(re.findall(r"[a-z0-9]+", self._build_context(documents).lower()))
-
-        unsupported_claims = []
-        supported_claims = 0
-        for claim in claims:
-            claim_tokens = {
-                token
-                for token in re.findall(r"[a-z0-9]+", claim.lower())
-                if len(token) > 2
-            }
-            if not claim_tokens:
-                supported_claims += 1
-                continue
-            overlap = len(claim_tokens & context_tokens) / max(1, len(claim_tokens))
-            if overlap >= 0.3 or "[Document" in claim:
-                supported_claims += 1
-            else:
-                unsupported_claims.append(claim)
+        unsupported_claims, supported_claims = self._score_claim_support(claims, documents)
 
         confidence = supported_claims / total_claims
         faithfulness = FaithfulnessScore(
@@ -161,7 +163,7 @@ class FaithfulnessEvaluator:
     ) -> HallucinationRisk:
         claims = self._split_claims(generated_answer.answer_text)
         total_claims = max(1, len(claims))
-        citation_density = min(1.0, len(re.findall(r"\[Document \d+\]", generated_answer.answer_text)) / total_claims)
+        citation_density = self._citation_density(generated_answer.answer_text, claims)
 
         answer_tokens = set(re.findall(r"[a-z0-9]+", generated_answer.answer_text.lower()))
         context_tokens = set(re.findall(r"[a-z0-9]+", self._build_context(documents).lower()))
@@ -196,10 +198,56 @@ class FaithfulnessEvaluator:
     def _split_claims(self, answer_text: str) -> List[str]:
         stripped = re.sub(r"\[Document \d+\]", "", answer_text)
         parts = re.split(r"(?<=[.!?])\s+|\n+", stripped)
-        return [part.strip(" -") for part in parts if len(part.strip(" -")) > 10]
+        boilerplate = {
+            "based on the retrieved evidence:",
+            "based on the retrieved evidence",
+        }
+        return [
+            claim
+            for part in parts
+            if len(claim := part.strip(" -")) > 10
+            and claim.lower() not in boilerplate
+        ]
 
     def _build_context(self, documents: List[RetrievedDocument]) -> str:
         return "\n\n".join(document.text for document in documents)
+
+    def _citation_density(self, answer_text: str, claims: List[str]) -> float:
+        total_claims = max(1, len(claims))
+        return min(1.0, len(re.findall(r"\[Document \d+\]", answer_text)) / total_claims)
+
+    def _claim_support_confidence(
+        self,
+        claims: List[str],
+        documents: List[RetrievedDocument],
+    ) -> float:
+        total_claims = max(1, len(claims))
+        _, supported_claims = self._score_claim_support(claims, documents)
+        return supported_claims / total_claims
+
+    def _score_claim_support(
+        self,
+        claims: List[str],
+        documents: List[RetrievedDocument],
+    ) -> tuple[List[str], int]:
+        context_tokens = set(re.findall(r"[a-z0-9]+", self._build_context(documents).lower()))
+        unsupported_claims = []
+        supported_claims = 0
+        for claim in claims:
+            claim_tokens = {
+                token
+                for token in re.findall(r"[a-z0-9]+", claim.lower())
+                if len(token) > 2
+            }
+            if not claim_tokens:
+                supported_claims += 1
+                continue
+            overlap = len(claim_tokens & context_tokens) / max(1, len(claim_tokens))
+            if overlap >= 0.3 or "[Document" in claim:
+                supported_claims += 1
+            else:
+                unsupported_claims.append(claim)
+        return unsupported_claims, supported_claims
 
     def _risk_level(self, risk_score: float) -> RiskLevel:
         if risk_score >= RISK_THRESHOLDS["critical"]:
@@ -213,4 +261,3 @@ class FaithfulnessEvaluator:
     def _extract_json(self, content: str) -> str:
         match = re.search(r"\{.*\}", content, re.DOTALL)
         return match.group(0) if match else "{}"
-

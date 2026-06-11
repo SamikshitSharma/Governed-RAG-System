@@ -58,6 +58,32 @@ select:not(:disabled) {
   cursor: pointer;
 }
 
+.role-select option {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.role-select option:checked {
+  background: #cffafe;
+  color: #0f172a;
+}
+
+html.dark .role-select option {
+  background: #101620;
+  color: #f8fafc;
+}
+
+html.dark .role-select option:hover,
+html.dark .role-select option:focus {
+  background: #164e63;
+  color: #ffffff;
+}
+
+html.dark .role-select option:checked {
+  background: #155e75;
+  color: #ffffff;
+}
+
 .pretty-scrollbar {
   scrollbar-width: thin;
   scrollbar-color: rgba(148, 163, 184, 0.35) transparent;

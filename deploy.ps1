@@ -1,9 +1,22 @@
 $ErrorActionPreference = "Stop"
 
-$ResourceGroup = "rag-rg"
-$Location = "eastus"
-$AcrName = "ragacrmilug0430"
-$KvName = "ragkvmilug0430"
+function Get-DeploymentValue {
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$Default
+    )
+
+    $value = [Environment]::GetEnvironmentVariable($Name)
+    if ($value) {
+        return $value
+    }
+    return $Default
+}
+
+$ResourceGroup = Get-DeploymentValue "AZURE_RESOURCE_GROUP" "rag-rg"
+$Location = Get-DeploymentValue "AZURE_LOCATION" "eastus"
+$AcrName = Get-DeploymentValue "AZURE_ACR_NAME" "ragacr$((Get-Random -Minimum 10000 -Maximum 99999))"
+$KvName = Get-DeploymentValue "AZURE_KEY_VAULT_NAME" "rag-kv-$((Get-Random -Minimum 10000 -Maximum 99999))"
 $ApiImage = "$AcrName.azurecr.io/rag-api:latest"
 $UiImage = "$AcrName.azurecr.io/rag-ui:latest"
 

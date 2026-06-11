@@ -1,10 +1,13 @@
 export const dynamic = "force-dynamic";
 
+const backendBaseUrl = () =>
+  process.env.BACKEND_API_BASE_URL?.trim() || process.env.NEXT_PUBLIC_API_URL?.trim();
+
 export async function GET() {
-  const apiBaseUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
+  const apiBaseUrl = backendBaseUrl();
   if (!apiBaseUrl) {
     return Response.json(
-      { status: "misconfigured", detail: "NEXT_PUBLIC_API_URL is not configured." },
+      { status: "misconfigured", detail: "BACKEND_API_BASE_URL or NEXT_PUBLIC_API_URL is not configured." },
       { status: 500 },
     );
   }

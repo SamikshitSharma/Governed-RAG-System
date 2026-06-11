@@ -1,17 +1,32 @@
 node_modules/
 .env
 .env.backup
+.env.*
+!.env.example
+!.env.template
 .next/
 __pycache__/
 *.pyc
 .vscode/
 .venv/
-vector_db/chroma/
-vector_db/chroma_probe/
-vector_db/chroma_probe2/
-*.bin
-*.sqlite3
-*.sqlite3-journal
+dist/
+build/
+coverage/
+
+# Local vector stores, embeddings, and generated retrieval artifacts.
+vector_db/*
+!vector_db/.gitkeep
+
+# Runtime logs and audit traces may contain prompts, retrieved evidence, or local paths.
 logs/
-vector_db/governed_docs_openai.json
-vector_db/governed_docs_local.json
+
+# Generated presentation/document render artifacts.
+pptx_artifacts/
+tools/enhance_ppt.py
+docx_render_failed/
+docx_render_reference/
+render_work_ref/
+lo_profile/
+
+# TypeScript incremental build cache.
+tsconfig.tsbuildinfo

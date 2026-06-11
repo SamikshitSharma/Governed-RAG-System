@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -76,43 +77,35 @@ class VectorStore:
         start_time = time.time()
         query_embedding = self.embedder.generate_embedding(query)
         allowed_authorities = set(get_allowed_authorities(user_role))
+        authority_filter = {"authority": {"$in": sorted(allowed_authorities)}}
+
+        total_candidates = self.collection.count()
+        candidate_rows = []
+        seen_ids = set()
 
         raw = self.collection.query(
             query_embeddings=[query_embedding],
             n_results=max(top_k * 5, top_k),
+            where=authority_filter,
             include=["documents", "metadatas", "distances"],
         )
-        total_candidates = self.collection.count()
-        candidate_rows = []
-        for document, metadata, distance in zip(
-            raw.get("documents", [[]])[0],
-            raw.get("metadatas", [[]])[0],
-            raw.get("distances", [[]])[0],
-        ):
-            meta = self._deserialize_metadata(metadata or {})
-            base_similarity = max(0.0, 1.0 - float(distance))
-            candidate_rows.append(
-                {
-                    "text": document,
-                    "metadata": meta,
-                    "similarity": self._score_similarity(
-                        query,
-                        document,
-                        base_similarity,
-                        meta,
-                    ),
-                }
+        self._append_candidate_rows(candidate_rows, seen_ids, query, raw)
+
+        # Query each allowed authority as well so a large authorized corpus cannot
+        # crowd out a smaller but more relevant authorized corpus.
+        for authority in sorted(allowed_authorities):
+            raw = self.collection.query(
+                query_embeddings=[query_embedding],
+                n_results=max(top_k * 3, top_k),
+                where={"authority": authority},
+                include=["documents", "metadatas", "distances"],
             )
+            self._append_candidate_rows(candidate_rows, seen_ids, query, raw)
         candidate_rows.sort(key=lambda row: row["similarity"], reverse=True)
         candidate_rows = candidate_rows[: max(top_k * 5, top_k)]
 
-        authorized_rows = [
-            row
-            for row in candidate_rows
-            if row["metadata"].authority in allowed_authorities
-        ]
-        filtered_count = len(authorized_rows)
-        top_rows = authorized_rows[:top_k]
+        filtered_count = len(candidate_rows)
+        top_rows = candidate_rows[:top_k]
 
         documents: List[RetrievedDocument] = []
         for rank, row in enumerate(top_rows, start=1):
@@ -133,7 +126,10 @@ class VectorStore:
             else 0.0
         )
         top1_similarity = documents[0].similarity_score if documents else 0.0
-        coverage_score = self._calculate_coverage_score(query, [doc.text for doc in documents])
+        coverage_score = self._calculate_coverage_score(
+            query,
+            [self._document_scoring_text(doc.text, doc.metadata) for doc in documents],
+        )
         confidence_score = min(
             1.0,
             (
@@ -163,6 +159,46 @@ class VectorStore:
             "collection_name": self.collection_name,
             "total_chunks": self.collection.count(),
         }
+
+    def get_authority_counts(self) -> Dict[str, int]:
+        result = self.collection.get(include=["metadatas"])
+        counts: Counter[str] = Counter()
+        for metadata in result.get("metadatas", []):
+            if not metadata:
+                continue
+            counts[str(metadata.get("authority") or "public")] += 1
+        return dict(counts)
+
+    def _append_candidate_rows(
+        self,
+        candidate_rows: List[Dict[str, Any]],
+        seen_ids: set[str],
+        query: str,
+        raw: Dict[str, Any],
+    ) -> None:
+        for document, metadata, distance, chunk_id in zip(
+            raw.get("documents", [[]])[0],
+            raw.get("metadatas", [[]])[0],
+            raw.get("distances", [[]])[0],
+            raw.get("ids", [[]])[0],
+        ):
+            if chunk_id in seen_ids:
+                continue
+            seen_ids.add(str(chunk_id))
+            meta = self._deserialize_metadata(metadata or {})
+            base_similarity = max(0.0, 1.0 - float(distance))
+            candidate_rows.append(
+                {
+                    "text": document,
+                    "metadata": meta,
+                    "similarity": self._score_similarity(
+                        query,
+                        document,
+                        base_similarity,
+                        meta,
+                    ),
+                }
+            )
 
     def clear_collection(self) -> None:
         self.client.delete_collection(name=self.collection_name)
@@ -285,9 +321,9 @@ class VectorStore:
 
         covered = set()
         for document in documents:
-            lowered = document.lower()
+            document_terms = set(self._query_terms(document))
             for token in query_terms:
-                if token in lowered:
+                if token in document_terms:
                     covered.add(token)
         return len(covered) / len(query_terms)
 
@@ -299,6 +335,8 @@ class VectorStore:
         metadata: DocumentMetadata,
     ) -> float:
         lexical_similarity = self._lexical_similarity(query, document)
+        metadata_bonus = self._metadata_bonus(query, metadata)
+        authority_bonus = self._authority_domain_bonus(query, metadata)
         clause_bonus = self._clause_bonus(query, metadata)
         return min(
             1.0,
@@ -306,6 +344,8 @@ class VectorStore:
                 0.0,
                 (0.20 * max(0.0, base_similarity))
                 + (0.75 * lexical_similarity)
+                + metadata_bonus
+                + authority_bonus
                 + clause_bonus,
             ),
         )
@@ -315,13 +355,14 @@ class VectorStore:
         if not query_terms:
             return 0.0
 
-        document_lower = document.lower()
-        overlap = sum(1 for token in query_terms if token in document_lower)
+        document_terms = set(self._query_terms(document))
+        overlap = sum(1 for token in query_terms if token in document_terms)
         score = overlap / len(query_terms)
 
         phrase_bonus = 0.0
+        document_phrase_text = " ".join(self._query_terms(document))
         for first, second in zip(query_terms, query_terms[1:]):
-            if f"{first} {second}" in document_lower:
+            if f"{first} {second}" in document_phrase_text:
                 phrase_bonus += 0.1
         return min(1.0, score + min(0.3, phrase_bonus))
 
@@ -387,3 +428,45 @@ class VectorStore:
         if query_terms & mapped_terms.get(clause_type, set()):
             return 0.08
         return 0.0
+
+    def _document_scoring_text(self, document: str, metadata: DocumentMetadata) -> str:
+        return " ".join(
+            part
+            for part in [
+                metadata.title or "",
+                metadata.source_file,
+                metadata.authority,
+                " ".join(metadata.tags),
+                document,
+            ]
+            if part
+        )
+
+    def _metadata_bonus(self, query: str, metadata: DocumentMetadata) -> float:
+        query_terms = set(self._query_terms(query))
+        if not query_terms:
+            return 0.0
+
+        metadata_text = self._document_scoring_text("", metadata)
+        metadata_terms = set(self._query_terms(metadata_text))
+        overlap = len(query_terms & metadata_terms) / max(1, len(query_terms))
+        return min(0.18, 0.18 * overlap)
+
+    def _authority_domain_bonus(self, query: str, metadata: DocumentMetadata) -> float:
+        query_terms = set(self._query_terms(query))
+        authority_terms = {
+            "financial": {"financial", "finance", "revenue", "cash", "burn", "margin", "expense", "expenses", "metric", "metrics", "q4"},
+            "management": {"manager", "management", "performance", "review", "process", "policy", "policies", "team"},
+            "strategic": {"strategy", "strategic", "market", "expansion", "acquisition", "revenue", "target"},
+            "public": {"company", "mission", "overview", "product", "public"},
+            "employee": {"employee", "handbook", "benefit", "benefits", "leave", "conduct"},
+            "engineering": {"engineering", "api", "deployment", "technical", "infrastructure"},
+            "legal": {"legal", "nda", "confidentiality", "agreement", "clause", "termination"},
+        }
+        terms = authority_terms.get(metadata.authority, set())
+        if not terms or not query_terms:
+            return 0.0
+        overlap = len(query_terms & terms)
+        if overlap == 0:
+            return 0.0
+        return min(0.22, 0.08 * overlap)

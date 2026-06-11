@@ -153,6 +153,8 @@ const roles: Record<
   },
 };
 
+const roleOptions = Object.entries(roles) as Array<[Role, (typeof roles)[Role]]>;
+
 const emptyResult: QueryResult = {
   state: "idle",
   question: "",
@@ -666,11 +668,11 @@ export default function Home() {
               <select
                 value={role}
                 onChange={(event) => setRole(event.target.value as Role)}
-                className="h-9 rounded-full border border-slate-200 bg-white px-3 text-sm font-medium text-slate-800 outline-none transition hover:border-slate-300 dark:border-white/10 dark:bg-white/5 dark:text-white"
+                className="role-select h-9 rounded-full border border-slate-200 bg-white px-3 text-sm font-medium text-slate-800 outline-none transition hover:border-slate-300 focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/30 dark:border-white/10 dark:bg-[#101620] dark:text-slate-100 dark:hover:border-cyan-400/45"
                 aria-label="Select user role"
               >
-                {Object.entries(roles).map(([key, value]) => (
-                  <option key={key} value={key}>
+                {roleOptions.map(([key, value]) => (
+                  <option key={key} value={key} className="bg-white text-slate-900 dark:bg-[#101620] dark:text-slate-100">
                     {value.label}
                   </option>
                 ))}
@@ -751,10 +753,10 @@ export default function Home() {
               <select
                 value={role}
                 onChange={(event) => setRole(event.target.value as Role)}
-                className="h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-medium text-slate-900 outline-none transition focus:border-cyan-400 dark:border-white/10 dark:bg-white/5 dark:text-white"
+                className="role-select h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-medium text-slate-900 outline-none transition focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/30 dark:border-white/10 dark:bg-[#101620] dark:text-slate-100"
               >
-                {Object.entries(roles).map(([key, value]) => (
-                  <option key={key} value={key}>
+                {roleOptions.map(([key, value]) => (
+                  <option key={key} value={key} className="bg-white text-slate-900 dark:bg-[#101620] dark:text-slate-100">
                     {value.label}
                   </option>
                 ))}

@@ -2,13 +2,14 @@ import { NextRequest } from "next/server";
 
 export const dynamic = "force-dynamic";
 
-const backendBaseUrl = () => process.env.NEXT_PUBLIC_API_URL?.trim();
+const backendBaseUrl = () =>
+  process.env.BACKEND_API_BASE_URL?.trim() || process.env.NEXT_PUBLIC_API_URL?.trim();
 
 export async function POST(request: NextRequest) {
   const apiBaseUrl = backendBaseUrl();
   if (!apiBaseUrl) {
     return Response.json(
-      { message: "NEXT_PUBLIC_API_URL is not configured." },
+      { message: "BACKEND_API_BASE_URL or NEXT_PUBLIC_API_URL is not configured." },
       { status: 500 },
     );
   }

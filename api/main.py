@@ -19,6 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 from api import ingest
 from config import RAW_DOCUMENTS_DIR, ensure_directories
+from ingest import ingest_documents as ingest_raw_documents
 from models import DecisionType, RAGResponse
 from query import run_query
 from vector_store import VectorStore
@@ -44,6 +45,26 @@ def _log_json(payload: dict[str, object]) -> None:
 
 def _initialize_vector_store() -> None:
     vector_store = VectorStore()
+    authority_counts = vector_store.get_authority_counts()
+    raw_documents = [path for path in RAW_DOCUMENTS_DIR.iterdir() if path.is_file()]
+    has_public_corpus = any(
+        authority in authority_counts
+        for authority in ("public", "employee", "engineering", "management", "executive", "financial", "strategic")
+    )
+    if raw_documents and not has_public_corpus:
+        seed_summary = ingest_raw_documents(clear_existing=False)
+        _log_json(
+            {
+                "timestamp": _utc_timestamp(),
+                "event": "sample_corpus_seeded",
+                "processed_files": seed_summary["processed_files"],
+                "chunk_count": seed_summary["chunk_count"],
+                "collection_name": seed_summary["collection_name"],
+            }
+        )
+        vector_store = VectorStore()
+        authority_counts = vector_store.get_authority_counts()
+
     vector_stats = vector_store.get_collection_stats()
     _log_json(
         {
@@ -53,6 +74,7 @@ def _initialize_vector_store() -> None:
             "collection_name": vector_stats["collection_name"],
             "total_chunks": vector_stats["total_chunks"],
             "storage_target": str(vector_store.storage_target()),
+            "authority_counts": authority_counts,
         }
     )
 
@@ -188,6 +210,7 @@ class VectorStatsResponse(BaseModel):
     collection_name: str
     total_chunks: int
     storage_target: str
+    authority_counts: dict[str, int]
 
 
 @app.middleware("http")
@@ -375,4 +398,5 @@ async def vector_stats_endpoint() -> VectorStatsResponse:
         collection_name=str(stats["collection_name"]),
         total_chunks=int(stats["total_chunks"]),
         storage_target=str(vector_store.storage_target()),
+        authority_counts=vector_store.get_authority_counts(),
     )

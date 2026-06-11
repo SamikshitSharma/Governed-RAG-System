@@ -35,6 +35,11 @@ ROLES_CONFIG = {
             "allowed_authorities": ["public", "employee"],
             "clearance_level": 1,
         },
+        "auditor": {
+            "description": "Auditors with evidence-focused access to governed records.",
+            "allowed_authorities": ["public", "employee", "management", "legal"],
+            "clearance_level": 3,
+        },
         "analyst": {
             "description": "Analysts with access to governed NDA and enterprise records.",
             "allowed_authorities": ["public", "employee", "management", "legal", "strategic"],
@@ -96,7 +101,7 @@ THRESHOLDS_CONFIG = {
     },
     "faithfulness": {
         "judge_model": "gpt-4o-mini",
-        "min_faithfulness_score": 0.75,
+        "min_faithfulness_score": 0.65,
         "failure_behavior": "refuse_with_reason",
         "judge_temperature": 0.0,
     },

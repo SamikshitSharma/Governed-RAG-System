@@ -1,201 +1,227 @@
-# Governed RAG System for Enterprise Knowledge
+# Governed Enterprise RAG System
 
----
-
-# System Demo
+A governed Retrieval-Augmented Generation platform for enterprise knowledge access. The system combines document ingestion, embeddings, vector retrieval, role-based access control, trust scoring, faithfulness evaluation, evidence-backed responses, audit logging, a FastAPI backend, a Next.js frontend, and Azure Container Apps deployment assets.
 
 ![System UI](./screenshot.png)
 
----
+## What This Project Demonstrates
 
-A cloud-hosted Retrieval-Augmented Generation (RAG) platform that enforces **role-based access control, trust scoring, and evidence-backed responses** for enterprise-grade knowledge systems.
+Traditional RAG systems can retrieve sensitive information, answer without enough evidence, or produce responses that are difficult to audit. This project adds a governance layer around RAG so responses are controlled by user role, grounded in retrieved sources, scored for trust and faithfulness, and refused when the system cannot answer safely.
 
----
-
-# Why This Exists
-
-Traditional AI systems:
-
-* hallucinate ❌
-* leak sensitive info ❌
-* lack accountability ❌
-
-This system solves that by introducing a **governed knowledge layer** where:
-
-* Access is controlled by **user roles**
-* Every answer is backed by **retrieved evidence**
-* Low-confidence outputs are **blocked or refused**
-* Responses are evaluated for **faithfulness + trust**
-
----
-
-# Architecture
+## Architecture
 
 ```text
-User (Next.js UI)
-        ↓
-Next.js API Routes (/api/query)
-        ↓
-Azure Hosted FastAPI Backend
-        ↓
-RAG Pipeline
-  ├── Embeddings (OpenAI / Anthropic)
-  ├── ChromaDB (Vector Store)
-  ├── Retrieval Layer
-  ├── Decision Gate (RBAC + Trust)
-  └── Response Generator
+User
+  -> Next.js command-center UI
+  -> Next.js API proxy routes
+  -> FastAPI backend
+  -> Governed RAG pipeline
+       -> Document ingestion and preprocessing
+       -> Embeddings generation
+       -> ChromaDB vector store
+       -> Authority-aware retrieval
+       -> RBAC and trust decision gate
+       -> Evidence-backed answer generation
+       -> Faithfulness and hallucination-risk checks
+       -> Audit logging
 ```
 
----
+## Repository Contents
 
-# Governance Model
+| Path | Purpose |
+| --- | --- |
+| `app/` | Next.js frontend and API proxy routes |
+| `api/` | FastAPI application, ingest endpoints, and API Dockerfile |
+| `data/raw_documents/` | Small synthetic sample corpus safe for public demos |
+| `infra/` | Azure Bicep deployment template |
+| `*.py` at repo root | Core ingestion, retrieval, governance, evaluation, and CLI modules |
+| `runtime_http_verify.py` | Runtime smoke-test helper for local API validation |
+| `deploy.ps1` | Azure Container Apps deployment helper |
 
-| Role      | Access Behavior                    |
-| --------- | ---------------------------------- |
-| Public    | Highly restricted, mostly refusals |
-| Auditor   | Evidence-focused access            |
-| Manager   | Partial operational insights       |
-| Executive | Full strategic access              |
+## Data and Metrics
 
----
+The public repository includes only a small synthetic enterprise-policy sample corpus:
 
-# Key Capabilities
+- 9 sample documents
+- Approximately 25 KB of text
+- Approximately 3.7K words
 
-* Role-Based Access Control (RBAC)
-* Trust & Faithfulness Scoring
-* Evidence-backed responses (with metadata)
-* Refusal system for unsafe queries
-* Azure-hosted backend (production-ready)
-* NDA corpus ingestion (~12K chunks)
-* Interactive command-center UI
+The private internal/NDA corpus used for validation is not included in this repository. It was processed locally with the NDA ingestion profile:
 
----
+- 439 NDA files processed
+- Approximately 12,771-12,775 chunks generated
+- 0 failed files during ingestion
 
-# Live Backend
+Logged validation metrics from project runs:
 
-```
-https://rag-api.proudpebble-8567eb99.eastus.azurecontainerapps.io
-```
+- 83 query evaluations
+- 53 answered queries
+- 30 governance or safety refusals
+- Average trust score overall: 0.546
+- Average trust score on answered queries: 0.774
+- Average faithfulness on answered queries: 0.941
+- Maximum faithfulness score: 1.0
 
-Frontend routes proxy requests through `/api/query` using:
+These are project validation metrics from logged test queries, not a public benchmark score.
 
-```
-BACKEND_API_BASE_URL
-```
+## Governance Model
 
----
+The backend maps each user role to allowed document authorities. Retrieval is filtered by authorized authority before generation, and the decision gate can refuse responses for weak evidence, insufficient access, high risk, or faithfulness failure.
 
-# Tech Stack
+Representative roles:
 
-* **Frontend:** Next.js, Tailwind CSS
-* **Backend:** FastAPI
-* **Cloud:** Azure Container Apps
-* **Vector DB:** ChromaDB
-* **LLMs:** OpenAI / Anthropic
+- `public`: public-only information
+- `employee`: public and employee handbook information
+- `auditor`: evidence-focused access to governed records
+- `manager`: public, employee, engineering, and management information
+- `executive`: executive, financial, legal, and strategic information
+- `admin`: administrative override
 
----
+## Prerequisites
 
-# Local Setup
+- Python 3.11
+- Node.js 20 or newer
+- npm
+- Docker, for container builds
+- Azure CLI, for cloud deployment
+- Optional OpenAI and Anthropic API keys
+
+The system can run in local fallback mode for embeddings and answer extraction. API keys enable hosted model-backed embeddings, generation, and faithfulness judging where configured.
+
+## Local Setup
 
 ```powershell
 py -3.11 -m venv .venv
 .venv\Scripts\Activate.ps1
 py -3.11 -m pip install -r requirements.txt
 npm install
-Copy-Item .env.template .env
+Copy-Item .env.example .env
 ```
 
-# Environment Variables
+Edit `.env` locally. Do not commit `.env` or real credentials.
 
 ```env
 OPENAI_API_KEY=
 ANTHROPIC_API_KEY=
-BACKEND_API_BASE_URL=https://rag-api.proudpebble-8567eb99.eastus.azurecontainerapps.io
+BACKEND_API_BASE_URL=http://127.0.0.1:8000
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+EMBEDDING_BACKEND=local
 ```
 
----
+## Run Locally
 
-# Run
-
-Frontend (recommended):
-
-```powershell
-npm run dev:ui
-```
-
-Backend (optional local run):
+Start the backend:
 
 ```powershell
 npm run dev:api
 ```
 
----
-
-# NDA Corpus Ingestion
+Start the frontend in another terminal:
 
 ```powershell
-py -3.11 main.py ingest --profile nda --replace-existing --source-dir "<your-nda-folder>"
+npm run dev:ui
 ```
 
-# Pipeline Features
+Open the UI at `http://localhost:3000`.
 
-* Cleans headers/footers automatically
-* Clause-aware chunking
-* Metadata tagging:
+The API exposes:
 
-  * document_type
-  * clause_type
-  * page_number
-  * sensitivity_level
-* Logs ingestion batches + failures
+- `GET /health`
+- `GET /documents`
+- `GET /vector-stats`
+- `POST /query`
+- `POST /ingest`
+- `DELETE /ingest/{doc_id}`
 
----
+## Ingest Documents
 
-## Query Behavior
+Seed or refresh the sample corpus:
 
-The `/query` endpoint enforces governance:
+```powershell
+py -3.11 main.py ingest --replace-existing
+```
 
-* Refuses when evidence is weak
-* Returns trust score
-* Returns faithfulness score
-* Provides traceable sources
+Ingest a private NDA corpus locally:
 
----
+```powershell
+py -3.11 main.py ingest --profile nda --replace-existing --source-dir "<path-to-private-nda-folder>"
+```
 
-# Deployment
+Private corpora, generated vector stores, embeddings, and audit logs are intentionally ignored by Git.
+
+## Query From CLI
+
+```powershell
+py -3.11 main.py query --question "What is the company mission?" --user-id demo --user-role public
+py -3.11 main.py query --question "What are the Q4 revenue metrics?" --user-id demo --user-role executive
+```
+
+## Runtime Verification
+
+With the backend running at `http://127.0.0.1:8000`, run:
+
+```powershell
+py -3.11 runtime_http_verify.py
+```
+
+The verifier checks vector-store stats and representative role-based query behavior.
+
+## Build
+
+Frontend:
+
+```powershell
+npm run build
+```
+
+Backend container:
+
+```powershell
+docker build -t governed-rag-api -f api/Dockerfile .
+```
+
+Frontend container:
+
+```powershell
+docker build -t governed-rag-ui -f Dockerfile .
+```
+
+## Azure Deployment
+
+`deploy.ps1` provisions and updates Azure Container Apps, Azure Container Registry, Key Vault, Log Analytics, and Azure Files-backed Chroma persistence through `infra/main.bicep`.
+
+Required local environment variables or `.env` values:
+
+```env
+OPENAI_API_KEY=
+ANTHROPIC_API_KEY=
+```
+
+Optional deployment overrides:
+
+```env
+AZURE_RESOURCE_GROUP=rag-rg
+AZURE_LOCATION=eastus
+AZURE_ACR_NAME=<globally-unique-acr-name>
+AZURE_KEY_VAULT_NAME=<globally-unique-key-vault-name>
+```
+
+Deploy:
 
 ```powershell
 .\deploy.ps1
 ```
 
-* FastAPI → Azure Container Apps
-* Next.js → Azure Container Apps
-* ChromaDB → Azure File Share (`/mnt/chroma`)
+## Security and Publication Notes
 
----
+- Do not commit `.env`, API keys, credentials, private documents, logs, vector databases, embeddings, or generated audit traces.
+- `data/raw_documents/` contains a synthetic sample corpus for public demonstration.
+- NDA-derived files and generated vector stores must remain local or in controlled private storage.
+- Audit logs can contain prompts, source traces, retrieved snippets, local paths, and operational metadata; they are ignored by Git.
+- Azure names in examples are placeholders or local deployment defaults, not credentials.
 
-# What Makes This Different
+## License
 
-This is **not just a chatbot**.
+This project is licensed under the GNU Affero General Public License v3.0 or later. AGPL is used because the project is a networked AI service; it preserves copyleft obligations for modified versions deployed as hosted services, not only redistributed binaries.
 
-It is a **governed AI system** that introduces:
-
-* Decision-layer validation
-* Evidence-first reasoning
-* Enterprise-safe AI interaction
-
----
-
-# Author
-
-**Samikshit Sharma**
-Cloud Engineering • AI Systems • Distributed Architectures
-
----
-
-# Future Enhancements
-
-* Multi-tenant RBAC
-* Audit dashboards
-* CI/CD pipeline
-* Model fine-tuning for domain accuracy
+See [LICENSE](./LICENSE).
