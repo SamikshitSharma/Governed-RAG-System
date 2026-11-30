@@ -6,7 +6,7 @@ import json
 from config import ROLES_CONFIG, get_allowed_authorities
 
 POLICY_VERSION = "authority-roles-v1"
-CONFIGURATION_VERSION = "governed-rag-operation-02-v1"
+CONFIGURATION_VERSION = "governed-rag-operation-03-v1"
 
 
 def permits(role: str, authority: object, allowed_roles: object) -> bool:

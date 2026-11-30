@@ -132,17 +132,18 @@ def _format_source_label(source_trace: dict[str, object]) -> str:
     return f"{document_name} ({', '.join(parts)})" if parts else document_name
 
 
-def _refusal_payload(response: RAGResponse) -> dict[str, object]:
+def _withheld_payload(response: RAGResponse) -> dict[str, object]:
     return {
-        "type": "refusal",
+        "type": "flag" if response.final_decision == DecisionType.FLAG else "refusal",
         "query_id": response.query_id,
-        "decision": "refuse",
-        "reason_code": "insufficient_evidence",
-        "reason": "I do not have enough grounded evidence to answer this reliably.",
+        "decision": response.final_decision.value,
+        "reason_code": response.reason_code,
+        "reason": response.response_text,
+        "governance": response.pipeline_stages["release"],
         "risk": response.governance_decision.risk_level.value,
         "trust_score": response.trust_score,
         "faithfulness_score": response.faithfulness_score,
-        "refusal_reason": "insufficient_evidence",
+        "refusal_reason": response.reason_code,
     }
 
 
@@ -295,10 +296,10 @@ async def _stream_query_events(
         }
     )
 
-    if response.final_decision == DecisionType.REFUSE:
+    if response.final_decision != DecisionType.ANSWER:
         yield {
             "event": "message",
-            "data": _json_dumps(_refusal_payload(response)),
+            "data": _json_dumps(_withheld_payload(response)),
         }
         return
 
@@ -329,6 +330,7 @@ async def _stream_query_events(
                 "query_id": response.query_id,
                 "decision": response.final_decision.value,
                 "reason_code": response.reason_code,
+                "governance": response.pipeline_stages["release"],
                 "risk": response.governance_decision.risk_level.value,
                 "sources": [_format_source_label(source) for source in response.source_traces],
                 "trust_score": response.trust_score,

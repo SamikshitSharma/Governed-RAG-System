@@ -139,6 +139,8 @@ Open the frontend at http://127.0.0.1:3000 and enter a token from the appropriat
 
 The decision trace is local. The CLI remains a trusted operator tool with direct access to the store. The Azure deployment material below is historical and does not configure this local identity design for deployment.
 
+[Evidence governance and release](docs/evidence-governance.md) describes the supported local evidence and verification scope.
+
 ## Ingest Documents
 
 Seed or refresh the sample corpus:

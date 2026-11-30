@@ -168,6 +168,35 @@ class VectorStore:
             counts[str(metadata.get("authority") or "public")] += 1
         return dict(counts)
 
+    def evidence_context(self, documents: list[RetrievedDocument], role: str) -> list[RetrievedDocument]:
+        """Fetch only the header and adjacent chunks of authorized retrieval hits."""
+        positions: dict[str, set[int]] = {}
+        for document in documents:
+            index = document.metadata.chunk_index
+            positions.setdefault(document.metadata.doc_id, set()).update((0, max(0, index - 1), index + 1))
+
+        context = {document.chunk_id: document for document in documents}
+        for doc_id, indices in positions.items():
+            result = self.collection.get(
+                where={"$and": [
+                    {"doc_id": doc_id},
+                    {"chunk_index": {"$in": sorted(indices)}},
+                    {"authority": {"$in": sorted(get_allowed_authorities(role))}},
+                ]},
+                include=["documents", "metadatas"],
+            )
+            for chunk_id, text, metadata in zip(result["ids"], result["documents"], result["metadatas"]):
+                if chunk_id in context or not permits_stored(role, chunk_id, metadata):
+                    continue
+                if metadata["doc_id"] != doc_id or metadata.get("chunk_index") not in indices:
+                    continue
+                try:
+                    parsed = self._deserialize_metadata(metadata)
+                except (ValueError, TypeError, OverflowError):
+                    continue
+                context[chunk_id] = RetrievedDocument(chunk_id, text, 0.0, parsed)
+        return list(context.values())
+
     def authorized_inventory(self, role: str) -> tuple[list[str], int]:
         result = self.collection.get(
             where={"authority": {"$in": sorted(get_allowed_authorities(role))}},

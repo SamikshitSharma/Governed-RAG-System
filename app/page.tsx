@@ -26,7 +26,7 @@ import {
 
 type Session = { token: string; role: string };
 type ThemeMode = "dark" | "light";
-type QueryState = "idle" | "processing" | "answer" | "refusal" | "error";
+type QueryState = "idle" | "processing" | "answer" | "refusal" | "flag" | "error";
 
 type SourceTrace = {
   chunk_id?: string;
@@ -36,6 +36,12 @@ type SourceTrace = {
   clause_type?: string;
   similarity_score?: number;
   authority?: string;
+};
+
+type GovernanceStatus = {
+  evidence_status: string;
+  conflict_status: string;
+  verification_status: string;
 };
 
 type StreamEvent =
@@ -61,15 +67,18 @@ type StreamEvent =
       trust_score?: number;
       faithfulness_score?: number;
       refusal_reason?: string | null;
+      governance?: GovernanceStatus;
       retrieval_metadata?: SourceTrace[];
     }
   | {
-      type: "refusal";
+      type: "refusal" | "flag";
+      query_id?: string;
       reason: string;
       risk?: string;
       trust_score?: number;
       faithfulness_score?: number;
       refusal_reason?: string | null;
+      governance?: GovernanceStatus;
       retrieval_metadata?: SourceTrace[];
     }
   | {
@@ -103,6 +112,7 @@ type QueryResult = {
   trustScore?: number;
   faithfulnessScore?: number;
   refusalReason?: string | null;
+  governance?: GovernanceStatus;
   sources: string[];
   traces: SourceTrace[];
   error?: string;
@@ -269,6 +279,7 @@ export default function Home() {
   const lastQueryStatus = useMemo(() => {
     if (result.state === "answer") return "Answered";
     if (result.state === "refusal") return "Refused";
+    if (result.state === "flag") return "Flagged";
     if (result.state === "error") return "Failed";
     if (result.state === "processing") return "Processing";
     return "No query yet";
@@ -503,6 +514,7 @@ export default function Home() {
         trustScore: event.trust_score,
         faithfulnessScore: event.faithfulness_score,
         refusalReason: null,
+        governance: event.governance,
         sources: Array.from(new Set((event.sources ?? []).filter(Boolean))),
         traces: event.retrieval_metadata ?? [],
         answer: current.answer || "The service returned an answer with no streamed text.",
@@ -510,15 +522,17 @@ export default function Home() {
       return;
     }
 
-    if (event.type === "refusal") {
+    if (event.type === "refusal" || event.type === "flag") {
       setResult((current) => ({
         ...current,
-        state: "refusal",
-        status: "Access denied",
+        state: event.type,
+        status: event.type === "flag" ? "Review required" : "Answer withheld",
+        queryId: normalizeQueryId(event) ?? current.queryId,
         risk: event.risk,
         trustScore: event.trust_score,
         faithfulnessScore: event.faithfulness_score,
         refusalReason: event.refusal_reason,
+        governance: event.governance,
         traces: event.retrieval_metadata ?? [],
         sources: [],
         answer: event.reason,
@@ -526,14 +540,16 @@ export default function Home() {
       return;
     }
 
-    setResult((current) => ({
-      ...current,
-      state: "error",
-      status: "Query failed",
-      requestId: event.request_id ?? current.requestId,
-      error: event.message,
-      answer: event.message,
-    }));
+    if (event.type === "error") {
+      setResult((current) => ({
+        ...current,
+        state: "error",
+        status: "Query failed",
+        requestId: event.request_id ?? current.requestId,
+        error: event.message,
+        answer: event.message,
+      }));
+    }
   };
 
   const processSseLine = (line: string) => {
@@ -872,7 +888,7 @@ export default function Home() {
                           "rounded-2xl border p-5",
                           result.state === "answer" &&
                             "border-emerald-500/25 bg-emerald-500/10",
-                          result.state === "refusal" &&
+                          (result.state === "refusal" || result.state === "flag") &&
                             "border-rose-500/25 bg-rose-500/10",
                           result.state === "error" &&
                             "border-amber-500/25 bg-amber-500/10",
@@ -885,7 +901,7 @@ export default function Home() {
                             <div className="grid h-11 w-11 place-items-center rounded-2xl border border-current/20 bg-white/40 dark:bg-black/10">
                               {result.state === "answer" ? (
                                 <CheckCircle2 className="h-5 w-5 text-emerald-600 dark:text-emerald-300" />
-                              ) : result.state === "refusal" ? (
+                              ) : (result.state === "refusal" || result.state === "flag") ? (
                                 <LockKeyhole className="h-5 w-5 text-rose-600 dark:text-rose-300" />
                               ) : result.state === "error" ? (
                                 <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-300" />
@@ -897,9 +913,11 @@ export default function Home() {
                               <p className="text-xs uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">
                                 {result.state === "answer"
                                   ? "Answer"
-                                  : result.state === "refusal"
-                                    ? "Access denied / cannot verify"
-                                    : result.state === "error"
+                                  : result.state === "flag"
+                                    ? "Flag"
+                                    : result.state === "refusal"
+                                      ? "Refusal"
+                                      : result.state === "error"
                                       ? "Error"
                                       : "Processing"}
                               </p>
@@ -913,12 +931,17 @@ export default function Home() {
 
                         <div className="prose prose-slate max-w-none whitespace-pre-wrap text-[15px] leading-8 text-slate-800 dark:prose-invert dark:text-slate-100">
                           {result.answer || "Waiting for streamed response chunks..."}
+                          {result.governance && (
+                            <div className="mt-3 text-xs opacity-75">
+                              Evidence {formatLabel(result.governance.evidence_status)} · Conflict {formatLabel(result.governance.conflict_status)} · Verification {formatLabel(result.governance.verification_status)}
+                            </div>
+                          )}
                         </div>
 
-                        {result.state === "refusal" ? (
+                        {(result.state === "refusal" || result.state === "flag") ? (
                           <div className="mt-5 rounded-2xl border border-rose-500/20 bg-white/55 p-4 dark:bg-black/10">
-                            <p className="text-xs uppercase tracking-[0.2em] text-rose-700 dark:text-rose-200">Refusal reason</p>
-                            <p className="mt-2 font-medium">{formatLabel(result.refusalReason) || "Policy refusal"}</p>
+                            <p className="text-xs uppercase tracking-[0.2em] text-rose-700 dark:text-rose-200">Decision reason</p>
+                            <p className="mt-2 font-medium">{formatLabel(result.refusalReason) || "Answer withheld"}</p>
                           </div>
                         ) : null}
                       </div>

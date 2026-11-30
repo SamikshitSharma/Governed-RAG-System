@@ -53,7 +53,7 @@ class AuthorizationTests(unittest.TestCase):
     def terminal(self, response):
         self.assertEqual(response.status_code, 200)
         events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
-        terminals = [event for event in events if event["type"] in {"complete", "refusal", "error"}]
+        terminals = [event for event in events if event["type"] in {"complete", "refusal", "flag", "error"}]
         self.assertEqual(len(terminals), 1)
         return terminals[0]
 
@@ -196,7 +196,7 @@ class AuthorizationTests(unittest.TestCase):
         self.assertNotIn(marker, response.text)
         records = (LOGS_DIR / "decision-trace.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertNotIn(marker, records[-1])
-        self.assertEqual(json.loads(records[-1])["reason_code"], "faithfulness_failure")
+        self.assertEqual(json.loads(records[-1])["reason_code"], "unsupported_claim")
 
     def test_inventory_exposes_only_authorized_scope(self):
         public_docs = self.http.get("/documents", headers=self.headers("public")).json()["documents"]
@@ -237,7 +237,7 @@ class AuthorizationTests(unittest.TestCase):
             with patch.object(AnswerGenerator, "generate", autospec=True) as generator:
                 response = self.query("public", PUBLIC_QUESTION)
         generator.assert_not_called()
-        self.assertEqual(self.terminal(response)["type"], "error")
+        self.assertEqual(self.terminal(response)["reason_code"], "authorization_denied")
         self.assertNotIn("financial", response.text)
 
     def test_response_and_minimal_audit_payloads(self):
@@ -253,7 +253,7 @@ class AuthorizationTests(unittest.TestCase):
         trace = json.loads(records[-1])
         self.assertEqual(set(trace), {
             "query_id", "role", "policy_version", "configuration_version", "timestamp",
-            "authorized_evidence_ids", "decision", "reason_code", "timings_ms",
+            "authorized_evidence_ids", "decision", "reason_code", "timings_ms", "governance",
         })
         self.assertEqual(trace["role"], "public")
         self.assertEqual(trace["query_id"], final["query_id"])

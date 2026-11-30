@@ -15,6 +15,7 @@ class DataModel:
 class DecisionType(str, Enum):
     ANSWER = "answer"
     REFUSE = "refuse"
+    FLAG = "flag"
     ANSWER_WITH_WARNING = "answer_with_warning"
 
 
@@ -231,11 +232,14 @@ class RAGResponse(DataModel):
     faithfulness_score: float = 0.0
     source_traces: List[Dict[str, Any]] = field(default_factory=list)
     pipeline_stages: Dict[str, Any] = field(default_factory=dict)
+    release_reason: str | None = None
     query_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     timestamp: datetime = field(default_factory=datetime.utcnow)
 
     @property
     def reason_code(self) -> str:
+        if self.release_reason:
+            return self.release_reason
         if self.final_decision == DecisionType.REFUSE:
             reason = self.governance_decision.refusal_reason
             return reason.value if reason else "insufficient_context"
