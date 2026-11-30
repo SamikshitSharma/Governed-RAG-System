@@ -13,6 +13,7 @@ from config import TOP_K_RETRIEVAL, ensure_directories
 from decision_gate import GovernanceLayer
 from evidence_governance import EvidenceAssessor, EvidenceAssessment, LocalEvidenceAssessor, verbatim
 from faithfulness_checker import FaithfulnessEvaluator
+from hosted_generation import DraftRejected, MODEL
 from models import DecisionType, RAGResponse, RetrievedDocument
 from vector_store import VectorStore
 
@@ -122,6 +123,7 @@ def run_query(
 
     assessment = None
     verification = None
+    generation_backend = None
     released = None
     traces = []
     faithfulness = None
@@ -145,28 +147,37 @@ def run_query(
             started = perf_counter()
             if observe:
                 observe("generation_context", evidence)
-            draft = (generator or AnswerGenerator(governed=True)).generate(query, evidence)
-            timings["generation"] = round((perf_counter() - started) * 1000, 2)
-            started = perf_counter()
-            verifier = LocalClaimVerifier()
-            verification = _verify(verifier, draft, evidence_ids, assessment)
-            repair = discard_unsupported(draft.answer_text, verification, assessment)
-            if repair:
-                repair_attempts = 1
-                draft = replace(draft, answer_text=repair[0], cited_chunks=repair[1])
+            try:
+                draft = (generator or AnswerGenerator(governed=True)).generate(query, evidence)
+                generation_backend = draft.model_name
+            except DraftRejected as error:
+                generation_backend = MODEL
+                reason = "invalid_citation" if error.args == ("invalid_citation",) else "verification_uncertain"
+                decision = DecisionType.REFUSE if reason == "invalid_citation" else DecisionType.FLAG
+                verification = Verification(status="failed" if decision == DecisionType.REFUSE else "uncertain",
+                                            reason_code=reason)
+                timings["generation"] = round((perf_counter() - started) * 1000, 2)
+            else:
+                timings["generation"] = round((perf_counter() - started) * 1000, 2)
+                started = perf_counter()
+                verifier = LocalClaimVerifier()
                 verification = _verify(verifier, draft, evidence_ids, assessment)
-            timings["verification"] = round((perf_counter() - started) * 1000, 2)
-            reason = verification.reason_code
-            if verification.status == "verified":
-                decision, released = DecisionType.ANSWER, draft
-                traces = _source_traces([document for document in evidence if document.chunk_id in draft.cited_chunks])
-                try:
-                    faithfulness = FaithfulnessEvaluator(allow_hosted=False).evaluate(draft, evidence)
-                except Exception:
-                    pass  # Diagnostic only. The trusted release check has already passed.
-            elif verification.status == "uncertain":
-                decision = DecisionType.FLAG
-
+                repair = discard_unsupported(draft.answer_text, verification, assessment)
+                if repair:
+                    repair_attempts = 1
+                    draft = replace(draft, answer_text=repair[0], cited_chunks=repair[1])
+                    verification = _verify(verifier, draft, evidence_ids, assessment)
+                timings["verification"] = round((perf_counter() - started) * 1000, 2)
+                reason = verification.reason_code
+                if verification.status == "verified":
+                    decision, released = DecisionType.ANSWER, draft
+                    traces = _source_traces([document for document in evidence if document.chunk_id in draft.cited_chunks])
+                    try:
+                        faithfulness = FaithfulnessEvaluator(allow_hosted=False).evaluate(draft, evidence)
+                    except Exception:
+                        pass  # Diagnostic only. The trusted release check has already passed.
+                elif verification.status == "uncertain":
+                    decision = DecisionType.FLAG
     score = faithfulness.faithfulness.confidence if faithfulness else 0.0
     trust = round((0.45 * retrieval.confidence_score + 0.35 * score +
                    0.20 * faithfulness.hallucination_risk.citation_density), 4) if faithfulness else 0.0
@@ -177,6 +188,19 @@ def run_query(
         "verification_status": verification.status if verification else "not_run",
         "repair_attempts": repair_attempts,
         "timings_ms": timings,
+        "inference_backend": generation_backend,
+        "lifecycle": {
+            "identity": "passed",
+            "authorization": "passed" if allowed else "failed",
+            "retrieval": "passed" if allowed else "unavailable",
+            "assessment": ("passed" if assessment.status == "sufficient" else "failed") if assessment else "not_run",
+            "conflict": ("failed" if assessment.conflict == "unresolved" else
+                         "unavailable" if assessment.status == "uncertain" else "passed") if assessment else "not_run",
+            "generation": ("passed" if "verification" in timings else "failed") if generation_backend else "skipped",
+            "verification": ("passed" if verification.status == "verified" else "failed")
+                            if "verification" in timings else "skipped",
+            "release": "passed" if decision == DecisionType.ANSWER else "failed",
+        },
     }
     messages = {
         DecisionType.REFUSE: "I do not have enough verified evidence to release an answer.",

@@ -17,9 +17,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 from starlette.concurrency import run_in_threadpool
 
-from api import ingest
+from api import ingest, research
+from answer_generator import AnswerGenerator
+from hosted_generation import InteractiveGenerator, HostedSettings, MODEL
 from api.auth import Authenticated, Principal
-from config import RAW_DOCUMENTS_DIR, ensure_directories
+from config import BASE_DIR, RAW_DOCUMENTS_DIR, ensure_directories
 from ingest import ingest_documents as ingest_raw_documents
 from models import DecisionType, RAGResponse
 from query import run_query
@@ -180,6 +182,7 @@ app = FastAPI(
 )
 
 app.include_router(ingest.router)
+app.include_router(research.router)
 
 
 class QueryRequest(BaseModel):
@@ -250,6 +253,7 @@ async def _stream_query_events(
             {
                 "type": "status",
                 "status": "processing",
+                "lifecycle": {"identity": "passed"},
                 "request_id": request_id,
             }
         ),
@@ -262,6 +266,7 @@ async def _stream_query_events(
             payload.question,
             principal.subject,
             principal.role,
+            generator=InteractiveGenerator(AnswerGenerator(governed=True)),
         )
     except Exception as exc:
         _log_json(
@@ -364,6 +369,28 @@ async def health_endpoint() -> StatusResponse:
 @app.get("/session")
 async def session_endpoint(principal: Authenticated) -> dict[str, str]:
     return {"role": principal.role}
+
+
+@app.get("/system")
+async def system_endpoint(principal: Authenticated) -> dict:
+    await _wait_for_vector_store_ready()
+    store = VectorStore()
+    corpus = store.persist_directory / "synthetic-inventory.json"
+    version = "original-synthetic" if store.persist_directory.resolve() == BASE_DIR / "vector_db" else "unknown"
+    if corpus.is_file():
+        try:
+            value = json.loads(corpus.read_bytes())["version"]
+            if isinstance(value, str) and value == "alder-circuit-corpus-v1.0.0":
+                version = value
+        except (OSError, ValueError, KeyError):
+            version = "unknown"
+    return {
+        "vector_store": store.backend,
+        "corpus": version,
+        "configured_inference": MODEL if HostedSettings.from_environment() else "local-extractive",
+        "research_access": principal.role in research.ROLES,
+        "admin": principal.role == "admin",
+    }
 
 
 def _authorized_inventory(role: str) -> tuple[list[str], int]:

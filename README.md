@@ -135,13 +135,15 @@ Open the frontend at http://127.0.0.1:3000 and enter a token from the appropriat
 
 - `GET /health` provides unauthenticated liveness.
 - `GET /session`, `GET /documents`, `GET /vector-stats`, and `POST /query` require a valid bearer token. The query body accepts only `question`. Inventory results are scoped to the authenticated role.
-- `POST /ingest` and `DELETE /ingest/{doc_id}` require an admin credential. Imports require an explicit, recognized authority. The backend assigns allowed roles from policy. NDA PDFs use legal authority. URL import is a trusted administrator operation. Keep this prototype on loopback and use local uploads for the synthetic demo.
+- `POST /ingest` and `DELETE /ingest/{doc_id}` require an admin credential. Imports require an explicit, recognized authority. The backend assigns allowed roles from policy. NDA PDFs use legal authority. URL import is disabled. Keep this prototype on loopback and use local uploads for the synthetic demo.
 
 The decision trace is local. The CLI remains a trusted operator tool with direct access to the store. The Azure deployment material below is historical and does not configure this local identity design for deployment.
 
 [Evidence governance and release](docs/evidence-governance.md) describes the supported local evidence and verification scope.
 
 [Local synthetic pilot](docs/experimental-pilot.md) documents offline B0–B3 execution, rubric denominators, and the separate governed demonstration index.
+
+[Local demonstration runbook](docs/demo-runbook.md) covers both loopback profiles, credential renewal, and the optional approved hosted adapter.
 
 ## Ingest Documents
 

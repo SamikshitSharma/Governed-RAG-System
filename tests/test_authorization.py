@@ -146,7 +146,7 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(self.http.post("/ingest", headers=self.headers("admin")).status_code, 400)
 
     def test_admin_url_import_rejects_non_http_sources(self):
-        with patch("api.ingest.urlopen") as download:
+        with patch("urllib.request.urlopen") as download:
             response = self.http.post(
                 "/ingest", headers=self.headers("admin"), json={"url": "file:///synthetic-example.txt", "authority": "public"}
             )

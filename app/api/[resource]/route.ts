@@ -8,6 +8,10 @@ export function GET(request: Request, { params }: { params: { resource: string }
       return proxyBackend(request, "/documents");
     case "session":
       return proxyBackend(request, "/session");
+    case "research-summary":
+      return proxyBackend(request, "/research-summary");
+    case "system":
+      return proxyBackend(request, "/system");
     case "vector-stats":
       return proxyBackend(request, "/vector-stats");
     default:
