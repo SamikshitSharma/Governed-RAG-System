@@ -8,7 +8,7 @@ import secrets
 import time
 from pathlib import Path
 
-DEMO_ROLES = ("public", "employee", "manager", "auditor", "executive", "admin")
+DEMO_ROLES = ("public", "employee", "manager", "auditor", "engineering", "executive", "admin")
 
 
 def main() -> None:

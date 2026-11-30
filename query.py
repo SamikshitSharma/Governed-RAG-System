@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import replace
 from time import perf_counter
+from typing import Callable
 
 from answer_generator import AnswerGenerator
 from audit_logger import AuditLogger
@@ -10,7 +11,7 @@ from authorization import display_name, permits
 from claim_verification import INTRO, LocalClaimVerifier, Verification, discard_unsupported
 from config import TOP_K_RETRIEVAL, ensure_directories
 from decision_gate import GovernanceLayer
-from evidence_governance import EvidenceAssessment, LocalEvidenceAssessor, verbatim
+from evidence_governance import EvidenceAssessor, EvidenceAssessment, LocalEvidenceAssessor, verbatim
 from faithfulness_checker import FaithfulnessEvaluator
 from models import DecisionType, RAGResponse, RetrievedDocument
 from vector_store import VectorStore
@@ -39,9 +40,9 @@ def _authorized(documents: list[RetrievedDocument], role: str) -> bool:
     )
 
 
-def _assess(question: str, documents: tuple[RetrievedDocument, ...]) -> EvidenceAssessment:
+def _assess(question: str, documents: tuple[RetrievedDocument, ...], assessor: EvidenceAssessor | None = None) -> EvidenceAssessment:
     try:
-        result = EvidenceAssessment.model_validate(LocalEvidenceAssessor().assess(question, documents))
+        result = EvidenceAssessment.model_validate((assessor or LocalEvidenceAssessor()).assess(question, documents))
         entries = {document.chunk_id: document for document in documents}
         sources = {source.chunk_id: source for source in result.sources}
         if (
@@ -90,11 +91,26 @@ def _verify(verifier, draft, evidence_ids: tuple[str, ...], assessment: Evidence
         return Verification(status="uncertain", reason_code="verification_uncertain")
 
 
-def run_query(query: str, user_id: str, user_role: str, top_k: int | None = None) -> RAGResponse:
+def generation_evidence(context: list[RetrievedDocument], assessment: EvidenceAssessment) -> list[RetrievedDocument]:
+    approved = defaultdict(list)
+    for passage in assessment.passages:
+        approved[passage.chunk_id].append(passage.text)
+    return [replace(document, text="\n".join(approved[document.chunk_id]))
+            for document in context if document.chunk_id in approved]
+
+
+def run_query(
+    query: str, user_id: str, user_role: str, top_k: int | None = None, *,
+    store: VectorStore | None = None, assessor: EvidenceAssessor | None = None,
+    generator: AnswerGenerator | None = None, audit: AuditLogger | None = None,
+    observe: Callable[[str, list[RetrievedDocument]], None] | None = None,
+) -> RAGResponse:
     ensure_directories()
     start = perf_counter()
-    store = VectorStore()
+    store = store or VectorStore()
     retrieval = store.retrieve(query, user_role, top_k or TOP_K_RETRIEVAL)
+    if observe:
+        observe("retrieved", retrieval.documents)
     context = store.evidence_context(retrieval.documents, user_role) if _authorized(retrieval.documents, user_role) else None
     allowed = context is not None and _authorized(context, user_role)
     if not allowed:
@@ -114,7 +130,9 @@ def run_query(query: str, user_id: str, user_role: str, top_k: int | None = None
     decision, reason = DecisionType.REFUSE, "authorization_denied"
     if allowed:
         started = perf_counter()
-        assessment = _assess(query, tuple(context))
+        if observe:
+            observe("assessment_context", context)
+        assessment = _assess(query, tuple(context), assessor)
         timings["assessment"] = round((perf_counter() - started) * 1000, 2)
         decision, reason = DecisionType.REFUSE, "insufficient_evidence"
         if assessment.conflict == "unresolved":
@@ -122,14 +140,12 @@ def run_query(query: str, user_id: str, user_role: str, top_k: int | None = None
         elif assessment.status == "uncertain":
             decision, reason = DecisionType.FLAG, "assessment_uncertain"
         elif assessment.status == "sufficient":
-            approved = defaultdict(list)
-            for passage in assessment.passages:
-                approved[passage.chunk_id].append(passage.text)
-            evidence = [replace(document, text="\n".join(approved[document.chunk_id]))
-                        for document in context if document.chunk_id in approved]
+            evidence = generation_evidence(context, assessment)
             evidence_ids = tuple(document.chunk_id for document in evidence)
             started = perf_counter()
-            draft = AnswerGenerator(governed=True).generate(query, evidence)
+            if observe:
+                observe("generation_context", evidence)
+            draft = (generator or AnswerGenerator(governed=True)).generate(query, evidence)
             timings["generation"] = round((perf_counter() - started) * 1000, 2)
             started = perf_counter()
             verifier = LocalClaimVerifier()
@@ -174,5 +190,5 @@ def run_query(query: str, user_id: str, user_role: str, top_k: int | None = None
         total_latency_ms=timings["total"], trust_score=trust, faithfulness_score=score,
         source_traces=traces, pipeline_stages={"release": governance},
     )
-    AuditLogger().log_rag_response(response)
+    (audit or AuditLogger()).log_rag_response(response)
     return response

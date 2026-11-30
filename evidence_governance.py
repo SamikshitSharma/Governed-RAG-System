@@ -227,11 +227,14 @@ def _passages(
 
 
 class LocalEvidenceAssessor:
+    def __init__(self, as_of: date | None = None):
+        self.as_of = as_of
+
     def assess(self, question: str, documents: tuple[RetrievedDocument, ...]) -> EvidenceAssessment:
         required, process, current, period = _request(question)
         if not required:
             return EvidenceAssessment(status="uncertain", reason_code="unsupported_request")
-        today = datetime.now(timezone.utc).date()
+        today = self.as_of or datetime.now(timezone.utc).date()
         sources = _precedence({document.chunk_id: _source(document, today) for document in documents})
         candidates = _passages(documents, sources, required, process, current, period)
         admitted = [(claim, value, scope) for claim, value, scope in candidates if sources[claim.chunk_id].validity != "superseded"]

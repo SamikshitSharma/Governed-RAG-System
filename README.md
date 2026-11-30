@@ -141,6 +141,8 @@ The decision trace is local. The CLI remains a trusted operator tool with direct
 
 [Evidence governance and release](docs/evidence-governance.md) describes the supported local evidence and verification scope.
 
+[Local synthetic pilot](docs/experimental-pilot.md) documents offline B0–B3 execution, rubric denominators, and the separate governed demonstration index.
+
 ## Ingest Documents
 
 Seed or refresh the sample corpus:
