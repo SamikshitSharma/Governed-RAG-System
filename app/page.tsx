@@ -1,5 +1,6 @@
 "use client";
 
+import type { FormEvent } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -23,7 +24,7 @@ import {
   XCircle,
 } from "lucide-react";
 
-type Role = "public" | "auditor" | "manager" | "executive";
+type Session = { token: string; role: string };
 type ThemeMode = "dark" | "light";
 type QueryState = "idle" | "processing" | "answer" | "refusal" | "error";
 
@@ -31,8 +32,6 @@ type SourceTrace = {
   chunk_id?: string;
   document_name?: string;
   document_type?: string;
-  source_path?: string;
-  source_url?: string;
   page_number?: number;
   clause_type?: string;
   similarity_score?: number;
@@ -81,9 +80,7 @@ type StreamEvent =
 
 type VectorStats = {
   backend?: string;
-  collection_name?: string;
   total_chunks?: number;
-  storage_target?: string;
 };
 
 type HealthState = {
@@ -111,49 +108,7 @@ type QueryResult = {
   error?: string;
 };
 
-const apiBaseUrl = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
-
-const roles: Record<
-  Role,
-  {
-    label: string;
-    summary: string;
-    clearance: string;
-    canAccess: string[];
-    likelyRefuses: string[];
-  }
-> = {
-  public: {
-    label: "Public",
-    summary: "Lowest clearance. Public-safe answers only.",
-    clearance: "Public corpus",
-    canAccess: ["Public summaries", "Non-sensitive policy facts"],
-    likelyRefuses: ["Confidential NDA clauses", "Restricted financial terms"],
-  },
-  auditor: {
-    label: "Auditor",
-    summary: "Evidence-first access for compliance review.",
-    clearance: "Audit evidence",
-    canAccess: ["Clause references", "Controls and review trails"],
-    likelyRefuses: ["Executive-only strategy", "Unverified claims"],
-  },
-  manager: {
-    label: "Manager",
-    summary: "Operational access for team-level decisions.",
-    clearance: "Departmental knowledge",
-    canAccess: ["Operational clauses", "Managed team knowledge"],
-    likelyRefuses: ["Board-only details", "Low-confidence answers"],
-  },
-  executive: {
-    label: "Executive",
-    summary: "Broadest role for high-level business decisions.",
-    clearance: "Executive knowledge",
-    canAccess: ["Strategic summaries", "High-authority documents"],
-    likelyRefuses: ["Unsupported statements", "Faithfulness failures"],
-  },
-};
-
-const roleOptions = Object.entries(roles) as Array<[Role, (typeof roles)[Role]]>;
+const apiBaseUrl = "/api";
 
 const emptyResult: QueryResult = {
   state: "idle",
@@ -283,7 +238,9 @@ function MetricCard({
 
 export default function Home() {
   const [theme, setTheme] = useState<ThemeMode>("dark");
-  const [role, setRole] = useState<Role>("auditor");
+  const [session, setSession] = useState<Session | null>(null);
+  const [sessionMessage, setSessionMessage] = useState("");
+  const [isConnecting, setIsConnecting] = useState(false);
   const [question, setQuestion] = useState("");
   const [result, setResult] = useState<QueryResult>(emptyResult);
   const [isQuerying, setIsQuerying] = useState(false);
@@ -300,10 +257,11 @@ export default function Home() {
 
   const abortRef = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const refreshInFlightRef = useRef(false);
+  const tokenInputRef = useRef<HTMLInputElement | null>(null);
+  const refreshRef = useRef<AbortController | null>(null);
 
   const isDark = theme === "dark";
-  const selectedRole = roles[role];
+  const roleLabel = session?.role ?? "Signed out";
   const evidence: SourceTrace[] = result.traces.length
     ? result.traces
     : result.sources.map((source) => ({ document_name: source }));
@@ -320,6 +278,9 @@ export default function Home() {
     (health.vectorStats?.total_chunks ?? 0) > 0 || (health.documentsCount ?? 0) > 0;
 
   const systemState = useMemo(() => {
+    if (!session && health.backend === "online") {
+      return { tone: "checking", headline: "Sign in required", detail: "Use a demo access token to run a governed query." } as const;
+    }
     if (health.backend === "checking" || health.chroma === "checking" || health.documents === "checking") {
       return {
         tone: "checking",
@@ -328,19 +289,11 @@ export default function Home() {
       };
     }
 
-    if (!apiBaseUrl) {
-      return {
-        tone: "offline",
-        headline: "API connection is not configured",
-        detail: "NEXT_PUBLIC_API_URL is required before governed queries can run from this dashboard.",
-      };
-    }
-
     if (health.backend === "offline") {
       return {
         tone: "offline",
         headline: "Backend is unreachable",
-        detail: "Governed queries are paused until the Azure-hosted API responds to health checks.",
+        detail: "Governed queries are paused until the local API responds to health checks.",
       };
     }
 
@@ -365,7 +318,7 @@ export default function Home() {
       headline: "System ready for governed queries",
       detail: "Backend, vector database, and indexed knowledge are all visible inside this command center.",
     };
-  }, [hasIndexedData, health.backend, health.chroma, health.documents]);
+  }, [hasIndexedData, health.backend, health.chroma, health.documents, session]);
 
   useEffect(() => {
     const savedTheme = window.localStorage.getItem("governed-rag-theme");
@@ -391,24 +344,51 @@ export default function Home() {
     setTheme((current) => (current === "dark" ? "light" : "dark"));
   };
 
-  const refreshStatus = useCallback(async () => {
-    if (refreshInFlightRef.current) return;
-    refreshInFlightRef.current = true;
-    setIsRefreshing(true);
+  const disconnect = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    refreshRef.current?.abort();
+    setSession(null);
+    setQuestion("");
+    setResult(emptyResult);
+    setIsQuerying(false);
+    setHealth((current) => ({ ...current, chroma: "offline", documents: "offline", vectorStats: null, documentsCount: null }));
+  }, []);
 
-    if (!apiBaseUrl) {
-      setHealth({
-        backend: "offline",
-        chroma: "offline",
-        documents: "offline",
-        vectorStats: null,
-        documentsCount: null,
-        checkedAt: new Date().toLocaleTimeString(),
+  const connect = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const token = tokenInputRef.current?.value.trim() ?? "";
+    setIsConnecting(true);
+    setSessionMessage("");
+    try {
+      const result = await fetch("/api/session", {
+        headers: { Authorization: "Bearer " + token },
+        cache: "no-store",
       });
-      refreshInFlightRef.current = false;
-      setIsRefreshing(false);
-      return;
+      if (!result.ok) {
+        setSessionMessage(result.status === 401 ? "Invalid or expired access token." : "Local backend unavailable.");
+        return;
+      }
+      const { role } = (await result.json()) as { role: string };
+      form.reset();
+      setSession({ token, role });
+    } catch {
+      setSessionMessage("Local backend unavailable.");
+    } finally {
+      setIsConnecting(false);
     }
+  };
+
+  const refreshStatus = useCallback(async () => {
+    if (refreshRef.current && !refreshRef.current.signal.aborted) return;
+    const controller = new AbortController();
+    refreshRef.current = controller;
+    const options = { cache: "no-store" as const, signal: controller.signal };
+    const authOptions = session
+      ? { ...options, headers: { Authorization: "Bearer " + session.token } }
+      : options;
+    setIsRefreshing(true);
 
     setHealth((current) => ({
       ...current,
@@ -419,23 +399,30 @@ export default function Home() {
 
     try {
       const [backendResult, vectorResult, documentsResult] = await Promise.allSettled([
-        fetch(`${apiBaseUrl}/health`, { cache: "no-store" }),
-        fetch(`${apiBaseUrl}/vector-stats`, { cache: "no-store" }),
-        fetch(`${apiBaseUrl}/documents`, { cache: "no-store" }),
+        fetch(apiBaseUrl + "/health", options),
+        session ? fetch(apiBaseUrl + "/vector-stats", authOptions) : null,
+        session ? fetch(apiBaseUrl + "/documents", authOptions) : null,
       ]);
 
+      if (controller.signal.aborted) return;
       let vectorStats: VectorStats | null = null;
       let documentsCount: number | null = null;
 
-      if (vectorResult.status === "fulfilled" && vectorResult.value.ok) {
+      if (vectorResult.status === "fulfilled" && vectorResult.value?.ok) {
         vectorStats = (await vectorResult.value.json()) as VectorStats;
       }
 
-      if (documentsResult.status === "fulfilled" && documentsResult.value.ok) {
+      if (documentsResult.status === "fulfilled" && documentsResult.value?.ok) {
         const payload = (await documentsResult.value.json()) as { documents?: string[] };
         documentsCount = payload.documents?.length ?? 0;
       }
 
+      if (controller.signal.aborted) return;
+      if (session && vectorResult.status === "fulfilled" && vectorResult.value?.status === 401) {
+        disconnect();
+        setSessionMessage("Access token expired or was revoked.");
+        return;
+      }
       setHealth({
         backend:
           backendResult.status === "fulfilled" && backendResult.value.ok ? "online" : "offline",
@@ -446,6 +433,7 @@ export default function Home() {
         checkedAt: new Date().toLocaleTimeString(),
       });
     } catch {
+      if (controller.signal.aborted) return;
       setHealth((current) => ({
         ...current,
         backend: "offline",
@@ -454,10 +442,12 @@ export default function Home() {
         checkedAt: new Date().toLocaleTimeString(),
       }));
     } finally {
-      refreshInFlightRef.current = false;
-      setIsRefreshing(false);
+      if (refreshRef.current === controller) {
+        refreshRef.current = null;
+        setIsRefreshing(false);
+      }
     }
-  }, []);
+  }, [disconnect, session]);
 
   useEffect(() => {
     void refreshStatus();
@@ -467,6 +457,7 @@ export default function Home() {
 
     return () => {
       window.clearInterval(intervalId);
+      refreshRef.current?.abort();
       abortRef.current?.abort();
     };
   }, [refreshStatus]);
@@ -563,19 +554,7 @@ export default function Home() {
 
   const submitQuery = async () => {
     const trimmedQuestion = question.trim();
-    if (!trimmedQuestion || isQuerying) return;
-
-    if (!apiBaseUrl) {
-      setResult({
-        ...emptyResult,
-        state: "error",
-        question: trimmedQuestion,
-        status: "Missing API URL",
-        error: "NEXT_PUBLIC_API_URL is not configured.",
-        answer: "NEXT_PUBLIC_API_URL is not configured.",
-      });
-      return;
-    }
+    if (!trimmedQuestion || isQuerying || !session) return;
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -593,14 +572,19 @@ export default function Home() {
         headers: {
           "Content-Type": "application/json",
           Accept: "text/event-stream",
+          Authorization: "Bearer " + session.token,
         },
         body: JSON.stringify({
           question: trimmedQuestion,
-          user_role: role,
         }),
         signal: controller.signal,
       });
 
+      if (response.status === 401) {
+        disconnect();
+        setSessionMessage("Access token expired or was revoked.");
+        return;
+      }
       if (!response.ok || !response.body) {
         throw new Error(`Backend returned ${response.status}`);
       }
@@ -635,9 +619,11 @@ export default function Home() {
         }));
       }
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setIsQuerying(false);
-      void refreshStatus();
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setIsQuerying(false);
+        void refreshStatus();
+      }
     }
   };
 
@@ -663,20 +649,9 @@ export default function Home() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <StatusPill state={health.backend} label="Azure backend" />
+              <StatusPill state={health.backend} label="Backend" />
               <StatusPill state={health.chroma} label="Chroma data" />
-              <select
-                value={role}
-                onChange={(event) => setRole(event.target.value as Role)}
-                className="role-select h-9 rounded-full border border-slate-200 bg-white px-3 text-sm font-medium text-slate-800 outline-none transition hover:border-slate-300 focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/30 dark:border-white/10 dark:bg-[#101620] dark:text-slate-100 dark:hover:border-cyan-400/45"
-                aria-label="Select user role"
-              >
-                {roleOptions.map(([key, value]) => (
-                  <option key={key} value={key} className="bg-white text-slate-900 dark:bg-[#101620] dark:text-slate-100">
-                    {value.label}
-                  </option>
-                ))}
-              </select>
+              <span className="rounded-full px-3 text-sm capitalize">{roleLabel}</span>
               <button
                 type="button"
                 onClick={toggleTheme}
@@ -746,47 +721,28 @@ export default function Home() {
               <div className="mb-4 flex items-center justify-between">
                 <div>
                   <p className="text-xs uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">Governance</p>
-                  <h2 className="mt-1 text-xl font-semibold tracking-tight">{selectedRole.label} Role</h2>
+                  <h2 className="mt-1 text-xl font-semibold tracking-tight">Access</h2>
                 </div>
                 <Gavel className="h-5 w-5 text-cyan-600 dark:text-cyan-300" />
               </div>
-              <select
-                value={role}
-                onChange={(event) => setRole(event.target.value as Role)}
-                className="role-select h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-medium text-slate-900 outline-none transition focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/30 dark:border-white/10 dark:bg-[#101620] dark:text-slate-100"
-              >
-                {roleOptions.map(([key, value]) => (
-                  <option key={key} value={key} className="bg-white text-slate-900 dark:bg-[#101620] dark:text-slate-100">
-                    {value.label}
-                  </option>
-                ))}
-              </select>
-              <p className="mt-4 text-sm leading-6 text-slate-600 dark:text-slate-300">{selectedRole.summary}</p>
-              <div className="mt-5 rounded-2xl border border-cyan-500/20 bg-cyan-500/10 p-4">
-                <p className="text-xs uppercase tracking-[0.18em] text-cyan-700 dark:text-cyan-200">Clearance</p>
-                <p className="mt-2 font-semibold text-slate-950 dark:text-white">{selectedRole.clearance}</p>
-              </div>
-            </section>
-
-            <section className="rounded-2xl border border-slate-200/70 bg-white/80 p-5 shadow-xl shadow-slate-200/50 backdrop-blur-xl dark:border-white/10 dark:bg-white/[0.055] dark:shadow-black/20">
-              <div className="mb-4 flex items-center gap-2">
-                <LockKeyhole className="h-4 w-4 text-emerald-600 dark:text-emerald-300" />
-                <h3 className="font-semibold">Access Policy</h3>
-              </div>
-              <div className="space-y-3">
-                {selectedRole.canAccess.map((item) => (
-                  <div key={item} className="flex items-start gap-3 text-sm text-slate-600 dark:text-slate-300">
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
-                    <span>{item}</span>
-                  </div>
-                ))}
-                {selectedRole.likelyRefuses.map((item) => (
-                  <div key={item} className="flex items-start gap-3 text-sm text-slate-600 dark:text-slate-300">
-                    <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
-                    <span>{item}</span>
-                  </div>
-                ))}
-              </div>
+              {session ? (
+                <>
+                  <p className="text-sm">Authenticated role <strong className="capitalize">{session.role}</strong></p>
+                  <button type="button" onClick={disconnect} className="mt-3 rounded-lg border px-3 py-2 text-sm dark:border-white/20">
+                    Sign out
+                  </button>
+                </>
+              ) : (
+                <form onSubmit={connect} className="space-y-3">
+                  <label htmlFor="access-token" className="block text-sm">Demo access token</label>
+                  <input ref={tokenInputRef} id="access-token" type="password" autoComplete="off" required maxLength={43}
+                    className="w-full rounded-lg border bg-transparent px-3 py-2 text-sm dark:border-white/20" />
+                  <button type="submit" disabled={isConnecting} className="rounded-lg border px-3 py-2 text-sm dark:border-white/20">
+                    {isConnecting ? "Signing in" : "Sign in"}
+                  </button>
+                  {sessionMessage && <p role="status" className="text-sm">{sessionMessage}</p>}
+                </form>
+              )}
             </section>
 
             <section className="rounded-2xl border border-slate-200/70 bg-white/80 p-5 shadow-xl shadow-slate-200/50 backdrop-blur-xl dark:border-white/10 dark:bg-white/[0.055] dark:shadow-black/20">
@@ -816,7 +772,7 @@ export default function Home() {
                     </div>
                     <h2 className="mt-4 text-2xl font-semibold tracking-tight sm:text-3xl">Ask the governed knowledge layer</h2>
                     <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600 dark:text-slate-300">
-                      The active role is <span className="font-semibold text-slate-900 dark:text-white">{selectedRole.label}</span>. The answer, refusal, risk, and evidence stream into one review surface.
+                      The active role is <span className="font-semibold text-slate-900 dark:text-white">{roleLabel}</span>. The answer, refusal, risk, and evidence stream into one review surface.
                     </p>
                   </div>
                   <div className="grid grid-cols-3 gap-2 text-center">
@@ -826,7 +782,7 @@ export default function Home() {
                     </div>
                     <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-white/10 dark:bg-white/5">
                       <p className="text-xs text-slate-500 dark:text-slate-400">Role</p>
-                      <p className="text-sm font-semibold">{selectedRole.label}</p>
+                      <p className="text-sm font-semibold">{roleLabel}</p>
                     </div>
                     <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-white/10 dark:bg-white/5">
                       <p className="text-xs text-slate-500 dark:text-slate-400">State</p>
@@ -853,7 +809,7 @@ export default function Home() {
                   />
                   <div className="flex flex-col gap-3 border-t border-slate-200 pt-3 dark:border-white/10 sm:flex-row sm:items-center sm:justify-between">
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Live governed response using the active role and Azure-hosted knowledge backend.
+                      Live governed response using the active role and local knowledge backend.
                     </p>
                     <div className="flex items-center gap-2">
                       <button
@@ -867,7 +823,7 @@ export default function Home() {
                       <button
                         type="button"
                         onClick={() => void submitQuery()}
-                        disabled={!question.trim() || isQuerying}
+                        disabled={!session || !question.trim() || isQuerying}
                         className="inline-flex h-11 items-center gap-2 rounded-2xl border border-cyan-500/30 bg-cyan-500 px-5 text-sm font-semibold text-white shadow-lg shadow-cyan-500/20 transition hover:-translate-y-0.5 hover:bg-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/45 disabled:translate-y-0 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-200 disabled:text-slate-400 disabled:shadow-none dark:disabled:border-white/10 dark:disabled:bg-white/5"
                       >
                         {isQuerying ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
@@ -987,9 +943,9 @@ export default function Home() {
             <section className="grid gap-4 md:grid-cols-4">
               <MetricCard
                 icon={Database}
-                label="Azure health"
+                label="Backend health"
                 value={health.backend === "online" ? "Online" : health.backend === "checking" ? "Checking" : "Offline"}
-                detail={apiBaseUrl ? "Configured via env" : "Missing NEXT_PUBLIC_API_URL"}
+                detail="Local API proxy"
               />
               <MetricCard
                 icon={FileSearch}
@@ -999,9 +955,9 @@ export default function Home() {
               />
               <MetricCard
                 icon={BarChart3}
-                label="Total chunks"
+                label="Authorized chunks"
                 value={health.vectorStats?.total_chunks?.toLocaleString() ?? "--"}
-                detail={health.vectorStats?.collection_name ?? "Collection pending"}
+                detail={health.vectorStats?.backend ?? "Collection pending"}
               />
               <MetricCard
                 icon={ShieldCheck}
@@ -1116,9 +1072,9 @@ export default function Home() {
                   <StatusPill state={health.documents} label={health.documents} />
                 </div>
                 <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
-                  <p className="text-xs uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">Storage target</p>
+                  <p className="text-xs uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">Statistics scope</p>
                   <p className="mt-2 break-all text-xs leading-5 text-slate-600 dark:text-slate-300">
-                    {health.vectorStats?.storage_target ?? "Waiting for vector stats"}
+                    {health.vectorStats ? "Filtered by authenticated role" : "Sign in to view authorized statistics"}
                   </p>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">

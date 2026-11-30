@@ -4,6 +4,9 @@ node_modules/
 .env.*
 !.env.example
 !.env.template
+# Local demonstration credentials must remain outside the checkout.
+*.token
+identities.json
 .next/
 __pycache__/
 *.pyc

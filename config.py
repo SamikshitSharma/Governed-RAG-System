@@ -12,7 +12,7 @@ CHROMA_PATH = os.getenv("CHROMA_PATH", DEFAULT_CHROMA_PATH)
 VECTOR_DB_DIR = Path(CHROMA_PATH).expanduser()
 if not VECTOR_DB_DIR.is_absolute():
     VECTOR_DB_DIR = BASE_DIR / VECTOR_DB_DIR
-LOGS_DIR = BASE_DIR / "logs"
+LOGS_DIR = Path(os.getenv("GOVERNED_RAG_LOG_DIR", str(BASE_DIR / "logs")))
 COLLECTION_NAME = "governed_docs"
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
@@ -210,7 +210,7 @@ def get_allowed_authorities(role: str) -> List[str]:
 
 
 def get_roles_for_authority(authority: str) -> List[str]:
-    normalized_authority = normalize_authority_label(authority)
+    normalized_authority = authority if authority in ROLES_CONFIG["authorities"] else normalize_authority_label(authority)
     allowed_roles: List[str] = []
     for role_name, role_data in ROLES_CONFIG["roles"].items():
         if "*" in role_data["allowed_authorities"] or normalized_authority in role_data["allowed_authorities"]:

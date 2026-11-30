@@ -11,13 +11,14 @@ from typing import AsyncIterator
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, status
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 from starlette.concurrency import run_in_threadpool
 
 from api import ingest
+from api.auth import Authenticated, Principal
 from config import RAW_DOCUMENTS_DIR, ensure_directories
 from ingest import ingest_documents as ingest_raw_documents
 from models import DecisionType, RAGResponse
@@ -73,7 +74,6 @@ def _initialize_vector_store() -> None:
             "backend": vector_stats["backend"],
             "collection_name": vector_stats["collection_name"],
             "total_chunks": vector_stats["total_chunks"],
-            "storage_target": str(vector_store.storage_target()),
             "authority_counts": authority_counts,
         }
     )
@@ -135,16 +135,14 @@ def _format_source_label(source_trace: dict[str, object]) -> str:
 def _refusal_payload(response: RAGResponse) -> dict[str, object]:
     return {
         "type": "refusal",
-        "reason": response.governance_decision.refusal_message or response.response_text,
+        "query_id": response.query_id,
+        "decision": "refuse",
+        "reason_code": "insufficient_evidence",
+        "reason": "I do not have enough grounded evidence to answer this reliably.",
         "risk": response.governance_decision.risk_level.value,
         "trust_score": response.trust_score,
         "faithfulness_score": response.faithfulness_score,
-        "refusal_reason": (
-            response.governance_decision.refusal_reason.value
-            if response.governance_decision.refusal_reason
-            else None
-        ),
-        "retrieval_metadata": response.source_traces,
+        "refusal_reason": "insufficient_evidence",
     }
 
 
@@ -180,21 +178,13 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 app.include_router(ingest.router)
 
 
 class QueryRequest(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
-    question: str = Field(..., min_length=1)
-    user_role: str = Field(..., min_length=1)
+    question: str = Field(..., min_length=1, max_length=4000)
 
 
 class StatusResponse(BaseModel):
@@ -207,64 +197,50 @@ class DocumentsResponse(BaseModel):
 
 class VectorStatsResponse(BaseModel):
     backend: str
-    collection_name: str
     total_chunks: int
-    storage_target: str
-    authority_counts: dict[str, int]
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_: Request, __: RequestValidationError) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"detail": "Invalid request fields."})
 
 
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
-    request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+    request_id = str(uuid.uuid4())
     request.state.request_id = request_id
     started = time.perf_counter()
 
     try:
         response = await call_next(request)
     except Exception as exc:
-        duration_ms = round((time.perf_counter() - started) * 1000, 2)
-        _log_json(
-            {
-                "timestamp": _utc_timestamp(),
-                "event": "request",
-                "request_id": request_id,
-                "method": request.method,
-                "path": request.url.path,
-                "client_ip": request.client.host if request.client else None,
-                "status_code": 500,
-                "duration_ms": duration_ms,
-                "error_type": type(exc).__name__,
-                "error": str(exc),
-            }
-        )
-        response = JSONResponse(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            content={
-                "detail": "Internal server error",
-                "request_id": request_id,
-            },
-        )
-        response.headers["X-Request-ID"] = request_id
-        return response
-
-    duration_ms = round((time.perf_counter() - started) * 1000, 2)
-    response.headers["X-Request-ID"] = request_id
-    _log_json(
-        {
+        _log_json({
             "timestamp": _utc_timestamp(),
-            "event": "request",
+            "event": "request_failed",
             "request_id": request_id,
-            "method": request.method,
-            "path": request.url.path,
-            "client_ip": request.client.host if request.client else None,
-            "status_code": response.status_code,
-            "duration_ms": duration_ms,
-        }
-    )
+            "error_type": type(exc).__name__,
+        })
+        response = JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error", "request_id": request_id},
+        )
+
+    response.headers["X-Request-ID"] = request_id
+    response.headers["Cache-Control"] = "no-store"
+    _log_json({
+        "timestamp": _utc_timestamp(),
+        "event": "request",
+        "request_id": request_id,
+        "method": request.method,
+        "status_code": response.status_code,
+        "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+    })
     return response
 
 
-async def _stream_query_events(request: Request, payload: QueryRequest) -> AsyncIterator[dict[str, str]]:
+async def _stream_query_events(
+    request: Request, payload: QueryRequest, principal: Principal
+) -> AsyncIterator[dict[str, str]]:
     request_id = request.state.request_id
 
     yield {
@@ -283,8 +259,8 @@ async def _stream_query_events(request: Request, payload: QueryRequest) -> Async
         response = await run_in_threadpool(
             run_query,
             payload.question,
-            "api",
-            payload.user_role,
+            principal.subject,
+            principal.role,
         )
     except Exception as exc:
         _log_json(
@@ -293,7 +269,6 @@ async def _stream_query_events(request: Request, payload: QueryRequest) -> Async
                 "event": "query_failed",
                 "request_id": request_id,
                 "error_type": type(exc).__name__,
-                "error": str(exc),
             }
         )
         yield {
@@ -353,6 +328,7 @@ async def _stream_query_events(request: Request, payload: QueryRequest) -> Async
                 "type": "complete",
                 "query_id": response.query_id,
                 "decision": response.final_decision.value,
+                "reason_code": response.reason_code,
                 "risk": response.governance_decision.risk_level.value,
                 "sources": [_format_source_label(source) for source in response.source_traces],
                 "trust_score": response.trust_score,
@@ -365,9 +341,11 @@ async def _stream_query_events(request: Request, payload: QueryRequest) -> Async
 
 
 @app.post("/query")
-async def query_endpoint(payload: QueryRequest, request: Request) -> EventSourceResponse:
+async def query_endpoint(
+    payload: QueryRequest, request: Request, principal: Authenticated
+) -> EventSourceResponse:
     return EventSourceResponse(
-        _stream_query_events(request, payload),
+        _stream_query_events(request, payload, principal),
         ping=15,
         headers={
             "Cache-Control": "no-cache",
@@ -381,22 +359,24 @@ async def health_endpoint() -> StatusResponse:
     return StatusResponse(status="ok")
 
 
+@app.get("/session")
+async def session_endpoint(principal: Authenticated) -> dict[str, str]:
+    return {"role": principal.role}
+
+
+def _authorized_inventory(role: str) -> tuple[list[str], int]:
+    return VectorStore().authorized_inventory(role)
+
+
 @app.get("/documents", response_model=DocumentsResponse)
-async def documents_endpoint() -> DocumentsResponse:
-    ensure_directories()
-    documents = sorted(path.name for path in RAW_DOCUMENTS_DIR.iterdir() if path.is_file())
-    return DocumentsResponse(documents=documents)
+async def documents_endpoint(principal: Authenticated) -> DocumentsResponse:
+    await _wait_for_vector_store_ready()
+    names, _ = await run_in_threadpool(_authorized_inventory, principal.role)
+    return DocumentsResponse(documents=names)
 
 
 @app.get("/vector-stats", response_model=VectorStatsResponse)
-async def vector_stats_endpoint() -> VectorStatsResponse:
+async def vector_stats_endpoint(principal: Authenticated) -> VectorStatsResponse:
     await _wait_for_vector_store_ready()
-    vector_store = VectorStore()
-    stats = vector_store.get_collection_stats()
-    return VectorStatsResponse(
-        backend=str(stats["backend"]),
-        collection_name=str(stats["collection_name"]),
-        total_chunks=int(stats["total_chunks"]),
-        storage_target=str(vector_store.storage_target()),
-        authority_counts=vector_store.get_authority_counts(),
-    )
+    _, count = await run_in_threadpool(_authorized_inventory, principal.role)
+    return VectorStatsResponse(backend="chromadb", total_chunks=count)

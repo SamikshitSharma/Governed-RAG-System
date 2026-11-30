@@ -234,6 +234,15 @@ class RAGResponse(DataModel):
     query_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     timestamp: datetime = field(default_factory=datetime.utcnow)
 
+    @property
+    def reason_code(self) -> str:
+        if self.final_decision == DecisionType.REFUSE:
+            reason = self.governance_decision.refusal_reason
+            return reason.value if reason else "insufficient_context"
+        if self.final_decision == DecisionType.ANSWER_WITH_WARNING:
+            return "elevated_risk"
+        return "grounded_answer"
+
 
 @dataclass
 class AuditLog(DataModel):

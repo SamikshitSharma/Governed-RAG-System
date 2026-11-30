@@ -4,6 +4,7 @@ import time
 
 from answer_generator import AnswerGenerator
 from audit_logger import AuditLogger
+from authorization import display_name, permits
 from config import TOP_K_RETRIEVAL, ensure_directories, get_refusal_message
 from decision_gate import GovernanceLayer
 from faithfulness_checker import FaithfulnessEvaluator
@@ -17,10 +18,8 @@ def _build_source_traces(response_documents) -> list[dict[str, object]]:
         traces.append(
             {
                 "chunk_id": document.chunk_id,
-                "document_name": document.metadata.extra.get("document_name") or document.metadata.source_file,
+                "document_name": display_name(document.metadata.source_file),
                 "document_type": document.metadata.extra.get("document_type"),
-                "source_path": document.metadata.extra.get("source_path") or document.metadata.extra.get("document_path"),
-                "source_url": document.metadata.extra.get("source_url") or "",
                 "page_number": document.metadata.extra.get("page_number"),
                 "clause_type": document.metadata.extra.get("clause_type"),
                 "similarity_score": round(document.similarity_score, 4),
@@ -65,6 +64,12 @@ def run_query(
     audit_logger = AuditLogger()
 
     retrieval_result = vector_store.retrieve(query, user_role, top_k or TOP_K_RETRIEVAL)
+    if any(
+        not document.is_authorized
+        or not permits(user_role, document.metadata.authority, document.metadata.allowed_roles)
+        for document in retrieval_result.documents
+    ):
+        raise PermissionError("Retrieved evidence failed authorization.")
     governance_decision = governance_layer.make_decision(retrieval_result, user_role)
 
     pipeline_stages = {

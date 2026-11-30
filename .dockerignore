@@ -1,5 +1,7 @@
 .env
 .env.*
+**/*.token
+**/identities.json
 .venv
 .next
 node_modules

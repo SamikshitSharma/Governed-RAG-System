@@ -6,17 +6,23 @@ from urllib.parse import urlparse
 from urllib.request import Request as UrlRequest
 from urllib.request import urlopen
 
-from fastapi import APIRouter, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
+from api.auth import require_admin
+from config import ROLES_CONFIG
 from ingest import ingest_document_file
 from vector_store import VectorStore
 
-router = APIRouter(tags=["ingest"])
+router = APIRouter(tags=["ingest"], dependencies=[Depends(require_admin)])
 SUPPORTED_SUFFIXES = {".pdf", ".docx", ".txt"}
 
 
 class IngestUrlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    authority: str
     url: str = Field(..., min_length=1)
 
 
@@ -30,6 +36,12 @@ class IngestResponse(BaseModel):
 class DeleteIngestResponse(BaseModel):
     status: str
     doc_id: str
+
+
+def _require_authority(value: object) -> str:
+    if not isinstance(value, str) or value not in ROLES_CONFIG["authorities"]:
+        raise HTTPException(status_code=400, detail="Specify a recognized document authority.")
+    return value
 
 
 def _guess_suffix(filename: str) -> str:
@@ -48,6 +60,8 @@ def _name_from_url(source_url: str) -> str:
 
 
 def _download_url(source_url: str) -> tuple[bytes, str]:
+    if urlparse(source_url).scheme not in {"http", "https"}:
+        raise HTTPException(status_code=400, detail="Document URLs must use HTTP or HTTPS.")
     try:
         request = UrlRequest(source_url, headers={"User-Agent": "governed-rag-ingest/1.0"})
         with urlopen(request, timeout=60) as response:
@@ -56,7 +70,7 @@ def _download_url(source_url: str) -> tuple[bytes, str]:
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unable to fetch URL: {source_url}",
+            detail="Unable to fetch the document URL.",
         ) from exc
 
     if not file_bytes:
@@ -86,7 +100,8 @@ async def ingest_document(request: Request) -> IngestResponse:
 
         if "application/json" in content_type:
             payload = IngestUrlRequest(**await request.json())
-            file_bytes, source_url = _download_url(payload.url)
+            authority = _require_authority(payload.authority)
+            file_bytes, source_url = await run_in_threadpool(_download_url, payload.url)
             document_name = _name_from_url(source_url)
             source_path = source_url
             suffix = _guess_suffix(document_name)
@@ -98,6 +113,7 @@ async def ingest_document(request: Request) -> IngestResponse:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Provide a file upload or a JSON body with a url field.",
                 )
+            authority = _require_authority(form.get("authority"))
             document_name = str(form.get("document_name") or getattr(upload, "filename", "") or "")
             source_path = str(form.get("source_path") or document_name)
             suffix = _guess_suffix(document_name)
@@ -109,6 +125,8 @@ async def ingest_document(request: Request) -> IngestResponse:
                 )
 
         if suffix == ".pdf":
+            if authority != "legal":
+                raise HTTPException(status_code=400, detail="NDA PDF documents require legal authority.")
             profile = "nda"
 
         temp_path = _persist_temp_document(file_bytes, suffix)
@@ -121,6 +139,7 @@ async def ingest_document(request: Request) -> IngestResponse:
             source_url=source_url,
             document_name=document_name,
             source_path_override=source_path,
+            authority_override=authority,
         )
         return IngestResponse(
             status="success",
@@ -130,6 +149,8 @@ async def ingest_document(request: Request) -> IngestResponse:
         )
     except HTTPException:
         raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid document import.") from exc
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
