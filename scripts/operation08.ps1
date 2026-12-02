@@ -21,6 +21,7 @@ $env:TMP = $env:TEMP
 $env:NEXT_TELEMETRY_DISABLED = '1'
 $env:npm_config_cache = Join-Path $runtime 'npm-cache'
 if (-not $Hosted) { Remove-Item Env:OP08_APPROVED -ErrorAction SilentlyContinue }
+Remove-Item Env:OP07_APPROVED -ErrorAction SilentlyContinue
 
 # Refuse to place token files or the mutable trust catalog in a broadly readable/writable directory.
 $item = Get-Item -LiteralPath $runtime -Force
@@ -46,7 +47,9 @@ try {
             $directory = Join-Path $runtime ('identity-' + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $directory | Out-Null
             foreach ($role in @('public','employee','manager','auditor','engineering','executive','admin')) {
-                Invoke-Python -m enterprise rotate "op08-$role" $role --output (Join-Path $directory "op08-$role.token")
+                $options = @('-m','enterprise','rotate',"op08-$role",$role,'--output',(Join-Path $directory "op08-$role.token"))
+                if ($role -in @('engineering','manager','auditor','admin')) { $options += '--research' }
+                Invoke-Python @options
             }
             Set-Content -LiteralPath (Join-Path $runtime 'identity-directory.txt') -Value $directory -Encoding ascii
         }

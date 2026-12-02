@@ -24,6 +24,7 @@ RUNTIME = BASE_DIR.parent / ".operation-08-runtime"
 DATABASE = RUNTIME / "catalog-v1.sqlite"
 MAX_BYTES = 24 * 1024
 MAX_CHUNKS = 20
+MAX_ACTIVE_CHUNKS = 1024
 LOCAL_MODEL = "signed-token-hash-v1"
 APPROVED_PROVENANCE = "alder-circuit-authored-synthetic-v2"
 _ID = r"[0-9a-f]{32}"
@@ -39,6 +40,9 @@ CREATE TABLE IF NOT EXISTS catalog_state(
 INSERT OR IGNORE INTO catalog_state VALUES(1,0,'op08-operational-v1',NULL,NULL,NULL,NULL,'signed-token-hash-v1');
 CREATE TABLE IF NOT EXISTS principals(
     subject TEXT PRIMARY KEY, role TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS research_principals(
+    subject TEXT PRIMARY KEY REFERENCES principals(subject)
 );
 CREATE TABLE IF NOT EXISTS sessions(
     digest TEXT PRIMARY KEY, subject TEXT NOT NULL REFERENCES principals(subject), issued REAL NOT NULL,
@@ -87,6 +91,7 @@ class Principal:
     subject: str
     role: str
     session_digest: str
+    research: bool = False
 
 
 @dataclass(frozen=True)
@@ -189,26 +194,32 @@ class Catalog:
     def identity(db, digest: str) -> Principal | None:
         now = time.time()
         entry = db.execute(
-            """SELECT p.subject,p.role FROM sessions s JOIN principals p USING(subject)
+            """SELECT p.subject,p.role,EXISTS(SELECT 1 FROM research_principals rp WHERE rp.subject=p.subject) research
+               FROM sessions s JOIN principals p USING(subject)
                WHERE digest=? AND revoked IS NULL AND p.enabled=1 AND issued<=? AND expires>?
                  AND expires-issued<=?""", (digest, now, now, _SESSION_TTL)
         ).fetchone()
         if not entry or entry["role"] not in ROLES_CONFIG["roles"]:
             return None
-        return Principal(entry["subject"], entry["role"], digest)
+        return Principal(entry["subject"], entry["role"], digest, bool(entry["research"]))
 
     def authenticate(self, digest: str) -> Principal | None:
         with self.transaction() as db:
             return self.identity(db, digest)
 
-    def rotate(self, subject: str, role: str, ttl: int = _SESSION_TTL):
+    def rotate(self, subject: str, role: str, ttl: int = _SESSION_TTL, *, research=False):
         if not re.fullmatch(r"op08-[a-z0-9-]{1,32}", subject) or role not in ROLES_CONFIG["roles"] or not 1 <= ttl <= _SESSION_TTL:
             raise ValueError("Invalid principal or credential lifetime.")
+        if research and role not in {"engineering", "manager", "auditor", "admin"}:
+            raise ValueError("This role is ineligible for hosted research.")
         token = secrets.token_urlsafe(32)
         now = time.time()
         with self.transaction(write=True) as db:
             db.execute("INSERT INTO principals(subject,role,enabled) VALUES(?,?,1) "
                        "ON CONFLICT(subject) DO UPDATE SET role=excluded.role,enabled=1", (subject, role))
+            db.execute("DELETE FROM research_principals WHERE subject=?", (subject,))
+            if research:
+                db.execute("INSERT INTO research_principals VALUES(?)", (subject,))
             db.execute("UPDATE sessions SET revoked=? WHERE subject=? AND revoked IS NULL", (now, subject))
             db.execute("INSERT INTO sessions VALUES(?,?,?,?,NULL)", (hash_bytes(token.encode("ascii")), subject, now, now + ttl))
             self.audit(db, "local-operator", "operator", uuid4().hex, "rotate-principal", reason=subject)
@@ -322,6 +333,10 @@ class Catalog:
                     target = self.insert_version(db, doc, source, actor.subject, predecessor=version)
                     db.execute("UPDATE documents SET current_version=?,name_key=?,modified_by=?,modified_at=? WHERE id=?",
                                (target, filename(source.filename).casefold(), actor.subject, now, doc))
+                usage = db.execute("""SELECT COALESCE(SUM(v.chunk_count),0) FROM documents d
+                                     JOIN versions v ON v.id=d.current_version WHERE d.deleted=0""").fetchone()[0]
+                if usage > MAX_ACTIVE_CHUNKS:
+                    raise Rejected(409, "active-catalog-capacity")
                 db.execute("UPDATE catalog_state SET generation=generation+1 WHERE id=1")
                 self.audit(db, actor.subject, actor.role, request_id, action, doc, target,
                            prior["authority"] if prior else None, None if action == "delete" else source.authority)

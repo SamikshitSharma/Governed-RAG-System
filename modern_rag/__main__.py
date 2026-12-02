@@ -18,9 +18,11 @@ def ledger_summary():
     if not path.is_file():
         return []
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        has_scope = "operation" in {r[1] for r in conn.execute("PRAGMA table_info(calls)")}
+        where = " WHERE operation='op07'" if has_scope else ""
         rows = conn.execute(
             "SELECT provider, model, phase, result, COUNT(*), SUM(input_tokens), SUM(output_tokens),"
-            " SUM(charged), SUM(estimated) FROM calls GROUP BY provider, model, phase, result"
+            " SUM(charged), SUM(estimated) FROM calls" + where + " GROUP BY provider, model, phase, result"
         ).fetchall()
     fields = ("provider", "model", "phase", "status", "calls", "input_tokens", "output_tokens",
               "accounted_nanodollars", "reserved_nanodollars")

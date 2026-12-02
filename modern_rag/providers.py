@@ -72,16 +72,24 @@ MODELS = {
 
 
 class Ledger:
-    def __init__(self, file: Path, limits: dict[str, tuple[int, int]]):
+    def __init__(self, file: Path, limits: dict[str, tuple[int, int]], operation="op07"):
+        if operation not in {"op07", "op08"}:
+            raise ValueError("Unknown ledger operation.")
         self.file = file
         self.limits = limits
+        self.operation = operation
         with closing(sqlite3.connect(file, timeout=5)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute("""CREATE TABLE IF NOT EXISTS calls (
                 id INTEGER PRIMARY KEY, provider TEXT NOT NULL, model TEXT NOT NULL,
                 phase TEXT NOT NULL, scope TEXT NOT NULL, estimated INTEGER NOT NULL,
                 charged INTEGER NOT NULL, input_tokens INTEGER, output_tokens INTEGER,
-                result TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                result TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                operation TEXT NOT NULL DEFAULT 'op07'
             )""")
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(calls)")}
+            if "operation" not in cols:
+                conn.execute("ALTER TABLE calls ADD COLUMN operation TEXT NOT NULL DEFAULT 'op07'")
 
     def reserve(self, model: Model, phase: str, scope: str, input_limit: int, output_limit: int) -> int:
         if input_limit < 1 or output_limit < 0 or scope not in {"interactive", "development", "experiment"}:
@@ -91,14 +99,17 @@ class Ledger:
         with closing(sqlite3.connect(self.file, timeout=5)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             count, total = conn.execute(
-                "SELECT COUNT(*), COALESCE(SUM(charged), 0) FROM calls WHERE provider=?", (model.provider,)
+                "SELECT COUNT(*), COALESCE(SUM(charged), 0) FROM calls WHERE provider=? AND operation=?",
+                (model.provider, self.operation),
             ).fetchone()
-            if count >= max_count or total + estimated > max_nanos:
+            lifetime = conn.execute("SELECT COALESCE(SUM(charged),0) FROM calls WHERE provider=?",
+                                    (model.provider,)).fetchone()[0]
+            if count >= max_count or total + estimated > max_nanos or lifetime + estimated > 4_000_000_000:
                 raise Unavailable("Provider allocation exhausted.")
             return conn.execute(
-                "INSERT INTO calls(provider, model, phase, scope, estimated, charged, result)"
-                " VALUES (?,?,?,?,?,?,?)",
-                (model.provider, model.name, phase, scope, estimated, estimated, "reserved"),
+                "INSERT INTO calls(provider, model, phase, scope, estimated, charged, result, operation)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (model.provider, model.name, phase, scope, estimated, estimated, "reserved", self.operation),
             ).lastrowid
 
     def complete(self, call_id: int, model: Model, incoming, outgoing, result: str) -> dict:
@@ -107,8 +118,8 @@ class Ledger:
         with closing(sqlite3.connect(self.file, timeout=5)) as conn, conn:
             charged = conn.execute(
                 "UPDATE calls SET charged=COALESCE(?,charged), input_tokens=?, output_tokens=?,"
-                " result=? WHERE id=? AND result='reserved' RETURNING charged",
-                (cost, incoming if known else None, outgoing if known else None, result, call_id),
+                " result=? WHERE id=? AND result='reserved' AND operation=? RETURNING charged",
+                (cost, incoming if known else None, outgoing if known else None, result, call_id, self.operation),
             ).fetchone()
         if charged is None:
             raise Unavailable("Provider accounting unavailable.")

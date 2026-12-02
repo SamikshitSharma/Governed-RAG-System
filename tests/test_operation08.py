@@ -52,6 +52,14 @@ class LifecycleTests(unittest.TestCase):
             self.mutate("create", mint, source=SOURCE)
         self.assertEqual(self.catalog.inventory(self.admin)[0]["version_id"], mint["version_id"])
 
+    def test_active_catalog_capacity_failure_does_not_publish(self):
+        with patch("enterprise.catalog.MAX_ACTIVE_CHUNKS",1):
+            with self.assertRaisesRegex(Rejected,"active-catalog-capacity"):
+                self.mutate("create",source=SOURCE)
+        self.assertEqual(self.catalog.inventory(self.admin),[])
+        with self.catalog.transaction() as db:
+            self.assertEqual(db.execute("SELECT generation FROM catalog_state").fetchone()[0],0)
+
     def test_shorter_replacement_removes_old_tail_from_both_views(self):
         created = self.mutate("create", source=SOURCE)
         old = ActiveIndex(self.catalog, self.public)
@@ -95,6 +103,28 @@ class LifecycleTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(replace_once, range(2)))
         self.assertCountEqual(results, ["committed", "version-precondition-failed"])
+
+    def test_release_is_serialized_against_a_real_concurrent_delete(self):
+        target = self.mutate("create", source=SOURCE)
+        snapshot = ActiveIndex(self.catalog, self.public)
+        guard = self.catalog.release_lock(self.public, snapshot.generation)
+        invoked = threading.Event()
+        def delete():
+            invoked.set()
+            return self.mutate("delete", target)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(delete)
+                self.assertTrue(invoked.wait(1))
+                try:
+                    self.assertFalse(pending.done())
+                finally:
+                    guard.close()
+                self.assertEqual(pending.result(timeout=3)["state"], "deleted")
+        finally:
+            guard.close()
+        with self.assertRaisesRegex(Rejected, "query-snapshot-invalidated"):
+            self.catalog.release_lock(self.public, snapshot.generation)
 
     def test_success_requires_audit_and_crash_uncommitted_work_disappears(self):
         created = self.mutate("create", source=SOURCE)
@@ -177,3 +207,100 @@ class LifecycleTests(unittest.TestCase):
             self.assertNotIn("handover.txt",stale.text)
             self.assertEqual(client.post("/session-revoke",headers=headers("public")).status_code,200)
             self.assertEqual(client.get("/session",headers=headers("public")).status_code,401)
+
+
+class CorpusAndHostingTests(unittest.TestCase):
+    def setUp(self):
+        RUNTIME.mkdir(exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=RUNTIME)
+        self.addCleanup(tmp.cleanup)
+        self.runtime = Path(tmp.name)
+        self.file = self.runtime / "catalog.sqlite"
+        self.catalog = Catalog(self.file)
+        self.catalog.initialize()
+        self.admin = self.make("admin", research=True)
+        self.public = self.make("public")
+
+    def make(self, role, research=False):
+        token = self.catalog.rotate(f"op08-{role}", role, research=research)
+        return self.catalog.authenticate(hash_bytes(token.encode()))
+
+    def synthetic_index(self):
+        from enterprise import corpus
+        offline = lambda texts, phase: [[1.0] + [0.0]*1535 for _ in texts]
+        with patch.object(corpus, "CACHE", self.runtime / "cache.sqlite"), patch.object(corpus,"OP07_CACHE",self.runtime/"never.sqlite"):
+            return corpus.publish(self.catalog, offline)
+
+    def test_corpus_benchmark_partition_and_active_dual_index(self):
+        from enterprise.corpus import benchmark_summary
+        report = self.synthetic_index()
+        self.assertEqual(report["documents"], 76)
+        self.assertTrue(250 <= report["chunks"] <= 500)
+        self.assertEqual(benchmark_summary()["cases"],120)
+        view = ActiveIndex(self.catalog,self.admin)
+        self.assertEqual(view.local.keys(),view.learned.keys())
+        self.assertEqual(len(view.local),report["chunks"])
+        self.assertEqual({len(v) for v in view.learned.values()},{1536})
+        self.assertTrue(all(x.metadata.authority == "public" for x in ActiveIndex(self.catalog,self.public).chunks.values()))
+        with self.catalog.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM versions").fetchone()[0],84)
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+        with self.assertRaisesRegex(Rejected, "snapshot-already-published"):
+            self.synthetic_index()
+
+    def test_reclassify_drops_old_dense_evidence_and_local_boundary(self):
+        self.synthetic_index()
+        view = ActiveIndex(self.catalog,self.public)
+        selected = next(row for row in self.catalog.inventory(self.admin) if row["filename"]=="visitor-access.txt")
+        before = {key for key,chunk in view.chunks.items() if chunk.metadata.doc_id==selected["document_id"]}
+        self.assertTrue(before and before <= view.learned.keys())
+        result = self.catalog.mutate(self.admin,"reclassify","change",
+                                     doc=selected["document_id"],version=selected["version_id"],authority="financial")
+        self.assertNotEqual(result["version_id"],selected["version_id"])
+        self.assertFalse(before & ActiveIndex(self.catalog,self.public).chunks.keys())
+        after = ActiveIndex(self.catalog,self.admin)
+        self.assertFalse(before & after.learned.keys())
+        self.assertTrue(any(chunk.metadata.doc_id==result["document_id"] and key not in after.learned
+                            for key,chunk in after.chunks.items()))
+
+    def test_new_hosted_question_requires_research_grant_and_confirmation(self):
+        from enterprise import runtime
+        from models import DecisionType
+        self.synthetic_index()
+        q = "Could you tell me when a stalled build must time out under our test policy?"
+        response = type("Response", (), {"pipeline_stages":{"release": {}}})()
+        with patch("enterprise.catalog.DATABASE",self.file), patch("enterprise.runtime.enabled",return_value=True),              patch("enterprise.runtime.ResearchProvider",return_value=object()) as provider,              patch("enterprise.runtime.run",return_value=response) as run:
+            out, _ = runtime.execute(q,self.public,synthetic_confirmed=True)
+            self.assertNotEqual(out.final_decision,DecisionType.ANSWER)
+            runtime.execute(q,self.admin,synthetic_confirmed=False)
+            provider.assert_not_called()
+            runtime.execute(q,self.admin,synthetic_confirmed=True)
+            provider.assert_called_once()
+            self.assertEqual(run.call_args.args[0],q)
+            self.assertEqual(run.call_args.args[2],"admin")
+
+    def test_missing_dense_record_selects_independent_local_fallback(self):
+        from enterprise.runtime import execute
+        self.synthetic_index()
+        self.catalog.mutate(self.admin,"create","local-only",source=replace(SOURCE,filename="temporary-fallback-fixture.txt"))
+        with patch("enterprise.catalog.DATABASE",self.file), patch("enterprise.runtime.enabled",return_value=True),              patch("enterprise.runtime.ResearchProvider") as provider:
+            ans,_ = execute("What is the handover period?",self.admin,synthetic_confirmed=True)
+        provider.assert_not_called()
+        self.assertEqual(ans.pipeline_stages["release"]["verification_backend"],"local-exact")
+        self.assertIn("3 days",ans.response_text)
+
+    def test_operation_08_budget_scope_preserves_07_attempts(self):
+        from modern_rag.providers import EMBED, MODELS, Ledger, Unavailable
+        p=self.runtime/"provider-ledger.sqlite"
+        old=Ledger(p,{"openai":(1,500000000)})
+        op8=Ledger(p,{"openai":(1,250000000)},operation="op08")
+        model=MODELS[EMBED]
+        old.reserve(model,"fixture","development",100,0)
+        called=op8.reserve(model,"fixture","development",100,0)
+        op8.complete(called,model,10,0,"complete")
+        for l in (old,op8):
+            with self.assertRaises(Unavailable):
+                l.reserve(model,"fixture","development",100,0)
+        with Catalog(p).transaction() as db:
+            self.assertEqual([tuple(x) for x in db.execute("SELECT operation,charged FROM calls ORDER BY id")],
+                             [("op07",2000),("op08",200)])

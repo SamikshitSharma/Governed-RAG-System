@@ -19,6 +19,7 @@ render_work_ref
 lo_profile
 tsconfig.tsbuildinfo
 npm-debug.log*
+**/*.log
 
 **/.secrets
 **/.operation-*-runtime
@@ -35,3 +36,5 @@ npm-debug.log*
 **/private-documents
 **/Research_Evidence
 .env.backup
+
+.next-operation08/

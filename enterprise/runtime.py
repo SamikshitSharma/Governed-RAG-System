@@ -1,9 +1,12 @@
-"""Operation 08 local runtime. Hosted mode is an explicit separate research path."""
+"""Operation 08 query runtime. Hosted mode never reads benchmark labels."""
 from answer_generator import AnswerGenerator
 from query import run_query
 
 from enterprise.catalog import Catalog, LOCAL_MODEL
+from enterprise.hosting import MAX_QUESTION_BYTES, ResearchProvider, enabled
 from enterprise.retrieval import ActiveIndex, LocalView
+from modern_rag.pipeline import run
+from modern_rag.providers import EMBED, GENERATE, VERIFY, Unavailable
 
 
 class DeferredAudit:
@@ -12,19 +15,45 @@ class DeferredAudit:
 
 
 def execute(question, actor, observe=None, synthetic_confirmed=False):
-    catalog = Catalog()
-    view = ActiveIndex(catalog, actor)
-    response = run_query(question, actor.subject, actor.role, store=LocalView(view),
-                         generator=AnswerGenerator(governed=True), audit=DeferredAudit())
-    release = response.pipeline_stages["release"]
-    release.update(configuration_version="op08-operational-v1", embedding_model=LOCAL_MODEL,
-                   verification_backend="local-exact" if response.generated_answer else None)
-    return response, view.generation
+    view = ActiveIndex(Catalog(), actor)
+
+    def local(reason=None, usage=(), hosted=None):
+        response = run_query(question, actor.subject, actor.role, store=LocalView(view),
+                             generator=AnswerGenerator(governed=True), audit=DeferredAudit())
+        release = response.pipeline_stages["release"]
+        release.update(configuration_version="op08-operational-v1", embedding_model=LOCAL_MODEL,
+                       verification_backend="local-exact" if response.generated_answer else None,
+                       fallback_reason=reason, provider_usage=list(usage))
+        if hosted:
+            total = round(hosted["hosted_elapsed_ms"] + response.total_latency_ms, 2)
+            release["timings_ms"].update(fallback_ms=response.total_latency_ms, total=total)
+            release.update(hosted)
+            response.total_latency_ms = total
+        return response
+
+    admitted = enabled() and actor.research and synthetic_confirmed and 1 <= len(question.encode()) <= MAX_QUESTION_BYTES
+    # Withhold hosted operation for this view if even one visible active record
+    # lacks curated provenance/vectors. Local extraction retains its coverage.
+    if not admitted:
+        return local("hosted-request-not-admitted" if enabled() else None), view.generation
+    if not view.learned or view.learned.keys() != view.chunks.keys():
+        return local("active-view-includes-local-only-evidence"), view.generation
+    try:
+        provider = ResearchProvider(actor, view.generation)
+    except (Unavailable, OSError):
+        return local("hosted-provider-unavailable"), view.generation
+    result = run(question, actor.subject, actor.role, view, provider, local, audit=DeferredAudit(), observe=observe)
+    result.pipeline_stages["release"].update(configuration_version="op08-operational-v1",
+                                              corpus=view.manifest["corpus"], catalog_generation=view.generation)
+    return result, view.generation
+
 
 def system(actor):
     with Catalog().transaction() as db:
-        state = db.execute("SELECT corpus,generation FROM catalog_state WHERE id=1").fetchone()
+        state = db.execute("SELECT corpus,generation,dense_model FROM catalog_state WHERE id=1").fetchone()
+    hosted = enabled() and actor.research and state["dense_model"] == EMBED
     return {"vector_store": "sqlite-catalog", "corpus": state["corpus"], "catalog_generation": state["generation"],
-            "configured_inference": "local-extractive", "verification_backend": "local-exact",
+            "configured_inference": GENERATE if hosted else "local-extractive",
+            "verification_backend": VERIFY if hosted else "local-exact",
             "admin": actor.role == "admin", "mutation_audit_access": actor.role in {"admin","auditor"},
-            "catalog": True, "research_access": False}
+            "catalog": True, "research_access": False, "hosted_research": hosted}

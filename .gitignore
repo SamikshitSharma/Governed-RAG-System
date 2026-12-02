@@ -22,6 +22,7 @@ vector_db/*
 
 # Runtime logs and audit traces may contain prompts, retrieved evidence, or local paths.
 logs/
+*.log
 
 # Generated presentation/document render artifacts.
 pptx_artifacts/
@@ -49,3 +50,5 @@ tsconfig.tsbuildinfo
 embedding-cache*/
 private-documents/
 Research_Evidence/
+
+.next-operation08/

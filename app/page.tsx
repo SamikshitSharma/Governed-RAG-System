@@ -173,7 +173,7 @@ function SignedIn({ session, health, signOut }: { session: Session; health: Heal
     const asked = question.trim();
     const active = controller.current;
     if (!asked || pending || !active || active.signal.aborted) return;
-    setPending(true); setError(""); setResult(null); setProgress({});
+    setPending(true); setError(""); setResult(null); setProgress({}); setSyntheticConfirmed(false);
     try {
       const response = await send("/api/query", { method: "POST", headers: {"Content-Type": "application/json", Accept: "text/event-stream", ...(syntheticConfirmed ? {"X-Synthetic-Research": "confirmed"} : {})}, body: JSON.stringify({question: asked}) });
       if (!response.ok) throw new Error(response.status >= 500 ? "The query service is unavailable." : "The query was rejected.");
