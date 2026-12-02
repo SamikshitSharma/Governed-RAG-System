@@ -49,7 +49,7 @@ def allowed_question(question: str, role: str) -> bool:
     return any(case["question"] == question and case["role"] == role for case in receipt["cases"])
 
 
-def fallback(question, subject, role, reason, usage):
+def fallback(question, subject, role, reason, usage, hosted=None):
     class DecoratedAudit(AuditLogger):
         def log_rag_response(self, response):
             response.pipeline_stages["release"].update(
@@ -58,6 +58,12 @@ def fallback(question, subject, role, reason, usage):
                 configuration_version=CONFIGURATION, prompt_version=PROMPT_VERSION,
                 fallback_reason=reason, provider_usage=list(usage),
             )
+            if hosted:
+                governance = response.pipeline_stages["release"]
+                total = round(hosted["hosted_elapsed_ms"] + response.total_latency_ms, 2)
+                governance["timings_ms"].update(fallback_ms=response.total_latency_ms, total=total)
+                governance.update(hosted)
+                response.total_latency_ms = total
             super().log_rag_response(response)
 
     if not (FALLBACK_STORE / "synthetic-inventory.json").is_file():
@@ -70,8 +76,8 @@ def fallback(question, subject, role, reason, usage):
 
 
 def execute(question, subject, role, *, scope="interactive", observe=None):
-    def local(reason, usage):
-        return fallback(question, subject, role, reason, usage)
+    def local(reason, usage, hosted=None):
+        return fallback(question, subject, role, reason, usage, hosted)
 
     if not allowed_question(question, role):
         return local("question-outside-approved-synthetic-fixture", [])
@@ -81,7 +87,9 @@ def execute(question, subject, role, *, scope="interactive", observe=None):
         ledger = live_ledger()
     except (Unavailable, OSError, sqlite3.Error):
         return local("hosted-allocation-unavailable", [])
-    return run(question, subject, role, index(), Provider(ledger, scope), local, observe=observe)
+    provider = Provider(ledger, scope)
+    provider.begin_query()
+    return run(question, subject, role, index(), provider, local, observe=observe)
 
 
 def system():

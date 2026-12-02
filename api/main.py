@@ -51,6 +51,9 @@ def _initialize_vector_store() -> None:
         raise RuntimeError("Use Operation 07 semantic mode for metered provider embeddings.")
     if modern.active():
         modern.index()
+        if modern.provider_enabled():
+            from modern_rag.providers import prewarm_sdks
+            _log_json({"event": "op07_sdk_startup", **prewarm_sdks()})
         if not (modern.FALLBACK_STORE / "synthetic-inventory.json").is_file():
             raise RuntimeError("Prepare the isolated Operation 07 fallback index before startup.")
         return
@@ -142,7 +145,7 @@ def _format_source_label(source_trace: dict[str, object]) -> str:
 
 
 def _public_governance(response: RAGResponse) -> dict:
-    return {key: value for key, value in response.pipeline_stages["release"].items() if key != "provider_usage"}
+    return {key: value for key, value in response.pipeline_stages["release"].items() if key not in {"provider_usage", "provider_calls"}}
 
 
 def _withheld_payload(response: RAGResponse) -> dict[str, object]:

@@ -7,6 +7,7 @@ import unittest
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from threading import Event
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -86,6 +87,40 @@ class Operation07Tests(unittest.TestCase):
         response = run(question, "test", role, index, provider, fallback, as_of=date(2026, 12, 2),
                        audit=self.audit)
         return response, provider.events
+
+    def test_missing_facet_wins_over_generic_uncertainty(self):
+        index = self.index([chunk("p", "public", "Handover period: 3 days")])
+        result, events = self.execute(index, [assessment(["p:1"], [], judgment="uncertain")])
+        self.assertEqual(result.reason_code, "insufficient_evidence")
+        self.assertEqual([phase for phase, _ in events], ["query_embedding", "assessment"])
+
+    def test_supported_but_uncertain_evidence_flags(self):
+        index = self.index([chunk("p", "public", "Handover period: 3 days")])
+        result, _ = self.execute(index, [assessment(["p:1"], judgment="uncertain")])
+        self.assertEqual(result.final_decision.value, "flag")
+
+    def test_deadline_discards_late_response_and_holds_reservation(self):
+        ledger = Ledger(self.folder / "ledger.sqlite", {"openai": (2, 50_000_000)})
+        provider = Provider(ledger, "development", key_reader=lambda _: "test-key")
+        release, finished = Event(), Event()
+
+        def late(key, timings):
+            try:
+                release.wait(10)
+                return "late draft", 1, 1, True
+            finally:
+                finished.set()
+
+        try:
+            with patch("modern_rag.providers.STAGE_WALL_SECONDS", 0.05):
+                with self.assertRaises(Unavailable):
+                    provider._call(MODELS[GENERATE], "generation", 256, 128, late)
+            self.assertEqual(provider.calls[-1]["status"], "deadline")
+            self.assertEqual(provider.usage[-1]["cost_basis"], "reservation")
+        finally:
+            release.set()
+        self.assertTrue(finished.wait(2))
+        self.assertEqual(provider.usage[-1]["status"], "deadline")
 
     def test_cache_and_dimension_isolation(self):
         items = [chunk("p", "public", "Handover period: 3 days")]

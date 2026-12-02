@@ -186,7 +186,13 @@ class SemanticIndex:
             seen.add(doc_id)
         primary = (primary + deferred)[:PRIMARY]
         context = self.expand(primary, set(vectors), role)
-        return {"dense": dense, "lexical": lexical, "primary": primary, "context": context}
+        # Keep a lexical route and an independent dense route, then expand related
+        # records inside the already authorized full context. Retrieval metrics
+        # continue to use the unchanged six primary ranks.
+        seeds = [key for key in dict.fromkeys(dense[:2] + lexical[:2]) if key in context]
+        assessment_context = self.expand(seeds, set(context), role)
+        return {"dense": dense, "lexical": lexical, "primary": primary, "context": context,
+                "assessment_context": assessment_context}
 
     def expand(self, primary: list[str], authorized_ids: set[str], role: str) -> list[str]:
         accepted = [key for key in primary if key in authorized_ids and self.allowed(self.chunks[key], role)]

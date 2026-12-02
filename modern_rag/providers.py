@@ -4,9 +4,13 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as CallTimeout
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from functools import lru_cache
+from threading import BoundedSemaphore
+from time import perf_counter
 from typing import Callable
 
 import httpx
@@ -21,6 +25,26 @@ RUNTIME = BASE_DIR.parent / ".operation-07-runtime"
 MAX_INPUT = 12_288
 MAX_OUTPUT = 768
 DIMENSIONS = 1536
+STAGE_WALL_SECONDS = 16
+QUERY_WALL_SECONDS = 36
+_TRANSPORT = ThreadPoolExecutor(max_workers=4, thread_name_prefix="op07-provider")
+_TRANSPORT_SLOTS = BoundedSemaphore(4)
+
+
+def prewarm_sdks() -> dict:
+    started = perf_counter()
+    import openai
+    openai_ms = round((perf_counter() - started) * 1000, 2)
+    started = perf_counter()
+    import anthropic
+    return {"openai_import_ms": openai_ms,
+            "anthropic_import_ms": round((perf_counter() - started) * 1000, 2),
+            "openai_sdk": openai.__version__, "anthropic_sdk": anthropic.__version__}
+
+
+@lru_cache(maxsize=8)
+def _schema(schema):
+    return schema.model_json_schema()
 
 
 class Unavailable(RuntimeError):
@@ -143,23 +167,60 @@ class Provider:
         self.scope = scope
         self.key_reader = key_reader
         self.usage: list[dict] = []
+        self.calls: list[dict] = []
+        self.deadline = perf_counter() + QUERY_WALL_SECONDS if scope == "interactive" else None
+
+    def begin_query(self):
+        self.deadline = perf_counter() + QUERY_WALL_SECONDS
+
+    def deadline_expired(self) -> bool:
+        return self.deadline is not None and perf_counter() >= self.deadline
 
     def _call(self, model: Model, phase: str, payload_size: int, max_output: int, invoke):
         # UTF-8 bytes plus protocol headroom intentionally overestimate token count.
         bound = payload_size + 768
         if bound > MAX_INPUT:
             raise Unavailable("Provider payload exceeds stage budget.")
-        key = self.key_reader(model.provider)
-        call_id = self.ledger.reserve(model, phase, self.scope, bound, max_output)
+        if self.deadline_expired() or not _TRANSPORT_SLOTS.acquire(blocking=False):
+            raise Unavailable("Provider execution window unavailable.")
         try:
-            result, incoming, outgoing, complete = invoke(key)
+            key = self.key_reader(model.provider)
+            start = perf_counter()
+            call_id = self.ledger.reserve(model, phase, self.scope, bound, max_output)
+            ledger_ms = (perf_counter() - start) * 1000
+            measured = {}
+            start = perf_counter()
+            try:
+                future = _TRANSPORT.submit(invoke, key, measured)
+            except BaseException:
+                self.usage.append(self.ledger.complete(call_id, model, None, None, "submit-failure"))
+                raise
+        except BaseException:
+            _TRANSPORT_SLOTS.release()
+            raise
+        future.add_done_callback(lambda _: _TRANSPORT_SLOTS.release())
+        status, incoming, outgoing = "transport-failure", None, None
+        try:
+            allowance = (min(STAGE_WALL_SECONDS, self.deadline - perf_counter())
+                         if self.deadline is not None else STAGE_WALL_SECONDS)
+            result, incoming, outgoing, complete = future.result(timeout=max(0, allowance))
+            status = "complete" if complete else "incomplete"
+        except CallTimeout:
+            if not future.done():
+                future.cancel()
+                status = "deadline"
         except Exception:
-            self.usage.append(self.ledger.complete(call_id, model, None, None, "transport-failure"))
-            raise Unavailable("Provider call unavailable.") from None
-        status = "complete" if complete else "incomplete"
+            pass  # Provider errors may contain request data.
+        finished = perf_counter()
         self.usage.append(self.ledger.complete(call_id, model, incoming, outgoing, status))
-        if not complete:
-            raise Unavailable("Provider returned an incomplete or mismatched response.")
+        ledger_ms += (perf_counter() - finished) * 1000
+        self.calls.append({
+            "phase": phase, "model": model.name, "status": status, "ledger_ms": round(ledger_ms, 2),
+            "sdk_wall_ms": round((finished - start) * 1000, 2),
+            **(measured if status in {"complete", "incomplete"} else {}),
+        })
+        if status != "complete":
+            raise Unavailable("Provider call unavailable.")
         return result
 
     def embed(self, texts: list[str], phase: str) -> list[list[float]]:
@@ -167,13 +228,17 @@ class Provider:
                 or any(not text.strip() or len(text.encode()) > 2048 for text in texts)):
             raise Unavailable("Embedding batch outside configured limits.")
 
-        def invoke(key):
+        def invoke(key, measured):
+            t = perf_counter()
             from openai import OpenAI
 
             with OpenAI(api_key=key, base_url="https://api.openai.com/v1", max_retries=0, timeout=12,
                         http_client=httpx.Client(trust_env=False, timeout=12)) as client:
+                measured["client_setup_ms"] = round((perf_counter() - t) * 1000, 2)
+                t = perf_counter()
                 result = client.embeddings.create(model=EMBED, input=texts, dimensions=DIMENSIONS,
                                                   encoding_format="float")
+            measured["request_and_sdk_decode_ms"] = round((perf_counter() - t) * 1000, 2)
             rows = sorted(result.data, key=lambda entry: entry.index)
             valid = result.model == EMBED and [row.index for row in rows] == list(range(len(texts)))
             return [row.embedding for row in rows], result.usage.prompt_tokens, 0, valid
@@ -183,21 +248,25 @@ class Provider:
     def structured(self, model_id: str, phase: str, instruction: str, payload: dict, schema: type[Contract]):
         model = MODELS[model_id]
         prompt = json.dumps(payload, ensure_ascii=False)
-        shape = schema.model_json_schema()
+        shape = _schema(schema)
         size = len((instruction + prompt + json.dumps(shape)).encode())
 
-        def invoke(key):
+        def invoke(key, measured):
+            t = perf_counter()
             if model.provider == "openai":
                 from openai import OpenAI
 
                 with OpenAI(api_key=key, base_url="https://api.openai.com/v1", max_retries=0, timeout=12,
                             http_client=httpx.Client(trust_env=False, timeout=12)) as client:
+                    measured["client_setup_ms"] = round((perf_counter() - t) * 1000, 2)
+                    t = perf_counter()
                     result = client.responses.create(
                         model=model_id, instructions=instruction, input=prompt, tools=[], store=False,
                         reasoning={"effort": "none"}, max_output_tokens=MAX_OUTPUT,
                         text={"format": {"type": "json_schema", "name": "stage_result",
                                          "strict": True, "schema": shape}},
                     )
+                measured["request_and_sdk_decode_ms"] = round((perf_counter() - t) * 1000, 2)
                 usage = result.usage
                 return (result.output_text, getattr(usage, "input_tokens", None),
                         getattr(usage, "output_tokens", None),
@@ -206,17 +275,34 @@ class Provider:
 
             with Anthropic(api_key=key, base_url="https://api.anthropic.com", max_retries=0, timeout=12,
                            http_client=DefaultHttpxClient(trust_env=False, timeout=12)) as client:
+                measured["client_setup_ms"] = round((perf_counter() - t) * 1000, 2)
+                t = perf_counter()
                 result = client.messages.create(
                     model=model_id, system=instruction, messages=[{"role": "user", "content": prompt}],
                     max_tokens=MAX_OUTPUT, thinking={"type": "disabled"},
                     output_config={"effort": "low", "format": {"type": "json_schema", "schema": shape}},
                 )
+            measured["request_and_sdk_decode_ms"] = round((perf_counter() - t) * 1000, 2)
             text = "".join(block.text for block in result.content if block.type == "text")
             return (text, result.usage.input_tokens, result.usage.output_tokens,
                     result.model == model_id and result.stop_reason == "end_turn")
 
-        raw = self._call(model, phase, size, MAX_OUTPUT, invoke)
+        if "evidence" in payload:
+            ids = payload["evidence"]
+        elif "facets" in payload:
+            ids = {key for facet in payload["facets"] for key in facet["approved_facts"]}
+        else:
+            ids = {key for claim in payload.get("claims", []) for key in claim["facts"]}
+        previous = len(self.calls)
         try:
+            raw = self._call(model, phase, size, MAX_OUTPUT, invoke)
+        finally:
+            if len(self.calls) > previous:
+                self.calls[-1]["evidence_ids"] = sorted(ids)
+        try:
+            started = perf_counter()
             return schema.model_validate_json(raw)
         except (ValueError, TypeError):
             raise Unavailable("Provider stage schema validation failed.") from None
+        finally:
+            self.calls[-1]["schema_validation_ms"] = round((perf_counter() - started) * 1000, 2)

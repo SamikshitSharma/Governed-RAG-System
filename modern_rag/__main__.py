@@ -9,7 +9,7 @@ from time import perf_counter
 from config import EMBEDDING_BACKEND
 from experiments.corpus import DATA, build_index, read
 from modern_rag.index import CACHED, INDEX, snapshot
-from modern_rag.providers import Provider, RUNTIME, live_ledger
+from modern_rag.providers import Provider, RUNTIME, live_ledger, prewarm_sdks
 from modern_rag.runtime import FALLBACK_STORE, QUESTIONS, execute, index, provider_enabled
 
 
@@ -51,6 +51,8 @@ def evaluate(cases):
             decision=result.final_decision.value, expected=case["expected"], reason=result.reason_code,
             answer=result.generated_answer.answer_text if result.generated_answer else None,
             expected_facts_present=all(f.casefold() in result.response_text.casefold() for f in case["facts"]),
+            citations=result.source_traces,
+            required_facts={fact: fact.casefold() in result.response_text.casefold() for fact in case["facts"]},
             approved_gold=case["gold"], hits=len(primary & gold),
             precision=[len(primary & gold), len(primary)] if gold else None,
             recall=[len(primary & gold), len(gold)] if gold else None,
@@ -90,7 +92,8 @@ def main():
             chosen = [case for case in cases if not args.case or case["id"] in args.case]
             if not chosen or args.case and set(args.case) != {case["id"] for case in chosen}:
                 cli.error("Unknown engineering case.")
-            payload = {"cases": evaluate(chosen), "ledger": ledger_summary()}
+            sdk_startup = prewarm_sdks()
+            payload = {"cases": evaluate(chosen), "ledger": ledger_summary(), "sdk_startup": sdk_startup}
     if args.output:
         with args.output.open("x", encoding="utf-8") as out:
             json.dump(payload, out, indent=2, ensure_ascii=False)
