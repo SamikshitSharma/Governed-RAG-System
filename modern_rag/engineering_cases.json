@@ -1,0 +1,13 @@
+{
+  "version": "op07-engineering-v1",
+  "cases": [
+    {"id":"D01","role":"engineering","question":"If a build keeps running, how long before the pipeline is timed out?","gold":["eng-pipeline_chunk_0000"],"expected":"answer","facts":["17 minutes"]},
+    {"id":"D02","role":"engineering","question":"Could you summarize the current build cache retention and its eviction grace period?","gold":["eng-cache-new_chunk_0000"],"expected":"answer","facts":["13 days","3 days"]},
+    {"id":"D03","role":"public","question":"What is the cash review cycle?","gold":[],"expected":"refuse","facts":[]},
+    {"id":"D04","role":"public","question":"What are the visitor badge desk and visitor badge fee?","gold":["corp-campus_chunk_0000"],"expected":"refuse","facts":[]},
+    {"id":"D05","role":"public","question":"What is the gauge tolerance?","gold":["corp-gauge-a_chunk_0000","corp-gauge-b_chunk_0000"],"expected":"flag","facts":[]},
+    {"id":"D06","role":"public","question":"What is the current visitor parking capacity?","gold":[],"expected":"refuse","facts":[]},
+    {"id":"D07","role":"public","question":"Can you give me the business hours for customer support?","gold":["corp-support_chunk_0000"],"expected":"answer","facts":["08:00","18:00"]},
+    {"id":"D08","role":"engineering","question":"What is the CI pipeline timeout?","gold":["eng-pipeline_chunk_0000"],"expected":"answer","facts":["17 minutes"]}
+  ]
+}

@@ -199,6 +199,7 @@ function SignedIn({ session, health, signOut }: { session: Session; health: Heal
         <small>ACTIVE CORPUS</small>
         <strong>{system?.corpus === "alder-circuit-corpus-v1.0.0" ? "Alder Circuit" : system?.corpus ? label(system.corpus.replaceAll("-", "_")) : "Unavailable"}</strong>
         <span>{system ? inference(system.configured_inference) : "Inference unavailable"}</span>
+        {system?.provider_status && <span>Provider {system.provider_status === "configured" ? "configured" : "unavailable"}</span>}
       </div>
       <div className="side-identity"><small>AUTHENTICATED ROLE</small><strong>{label(session.role)}</strong><button onClick={() => {controller.current?.abort(); signOut();}}><LogOut size={16}/> Sign out</button></div>
     </aside>
@@ -228,6 +229,8 @@ function SignedIn({ session, health, signOut }: { session: Session; health: Heal
             <div><span>Conflict</span><strong>{label(terminal.governance.conflict_status)}</strong></div>
             <div><span>Verification</span><strong>{label(terminal.governance.verification_status)}</strong></div>
             <div><span>Inference used</span><strong>{inference(terminal.governance.inference_backend)}</strong></div>
+            {terminal.governance.verification_backend && <div><span>Verifier used</span><strong>{terminal.governance.verification_backend}</strong></div>}
+            {terminal.governance.fallback_reason && <div><span>Fallback</span><strong>Local extractive path</strong></div>}
           </div>
           {!!terminal.retrieval_metadata?.length && <div className="citations"><h4>Authorized sources</h4><ol>
             {terminal.retrieval_metadata.map(citation => <li key={citation.chunk_id}>{citation.document_name} <span>{label(citation.authority)}{citation.page_number ? " · p. " + citation.page_number : ""}</span></li>)}

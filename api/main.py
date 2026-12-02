@@ -19,9 +19,9 @@ from starlette.concurrency import run_in_threadpool
 
 from api import ingest, research
 from answer_generator import AnswerGenerator
-from hosted_generation import InteractiveGenerator, HostedSettings, MODEL
+from modern_rag import runtime as modern
 from api.auth import Authenticated, Principal
-from config import BASE_DIR, RAW_DOCUMENTS_DIR, ensure_directories
+from config import BASE_DIR, EMBEDDING_BACKEND, RAW_DOCUMENTS_DIR, ensure_directories
 from ingest import ingest_documents as ingest_raw_documents
 from models import DecisionType, RAGResponse
 from query import run_query
@@ -47,6 +47,13 @@ def _log_json(payload: dict[str, object]) -> None:
 
 
 def _initialize_vector_store() -> None:
+    if EMBEDDING_BACKEND != "local":
+        raise RuntimeError("Use Operation 07 semantic mode for metered provider embeddings.")
+    if modern.active():
+        modern.index()
+        if not (modern.FALLBACK_STORE / "synthetic-inventory.json").is_file():
+            raise RuntimeError("Prepare the isolated Operation 07 fallback index before startup.")
+        return
     vector_store = VectorStore()
     authority_counts = vector_store.get_authority_counts()
     raw_documents = [path for path in RAW_DOCUMENTS_DIR.iterdir() if path.is_file()]
@@ -134,6 +141,10 @@ def _format_source_label(source_trace: dict[str, object]) -> str:
     return f"{document_name} ({', '.join(parts)})" if parts else document_name
 
 
+def _public_governance(response: RAGResponse) -> dict:
+    return {key: value for key, value in response.pipeline_stages["release"].items() if key != "provider_usage"}
+
+
 def _withheld_payload(response: RAGResponse) -> dict[str, object]:
     return {
         "type": "flag" if response.final_decision == DecisionType.FLAG else "refusal",
@@ -141,7 +152,7 @@ def _withheld_payload(response: RAGResponse) -> dict[str, object]:
         "decision": response.final_decision.value,
         "reason_code": response.reason_code,
         "reason": response.response_text,
-        "governance": response.pipeline_stages["release"],
+        "governance": _public_governance(response),
         "risk": response.governance_decision.risk_level.value,
         "trust_score": response.trust_score,
         "faithfulness_score": response.faithfulness_score,
@@ -261,13 +272,13 @@ async def _stream_query_events(
 
     try:
         await _wait_for_vector_store_ready()
-        response = await run_in_threadpool(
-            run_query,
-            payload.question,
-            principal.subject,
-            principal.role,
-            generator=InteractiveGenerator(AnswerGenerator(governed=True)),
-        )
+        if modern.active():
+            response = await run_in_threadpool(modern.execute, payload.question, principal.subject, principal.role)
+        else:
+            response = await run_in_threadpool(
+                run_query, payload.question, principal.subject, principal.role,
+                generator=AnswerGenerator(governed=True),
+            )
     except Exception as exc:
         _log_json(
             {
@@ -335,7 +346,7 @@ async def _stream_query_events(
                 "query_id": response.query_id,
                 "decision": response.final_decision.value,
                 "reason_code": response.reason_code,
-                "governance": response.pipeline_stages["release"],
+                "governance": _public_governance(response),
                 "risk": response.governance_decision.risk_level.value,
                 "sources": [_format_source_label(source) for source in response.source_traces],
                 "trust_score": response.trust_score,
@@ -374,6 +385,8 @@ async def session_endpoint(principal: Authenticated) -> dict[str, str]:
 @app.get("/system")
 async def system_endpoint(principal: Authenticated) -> dict:
     await _wait_for_vector_store_ready()
+    if modern.active():
+        return {**modern.system(), "research_access": principal.role in research.ROLES}
     store = VectorStore()
     corpus = store.persist_directory / "synthetic-inventory.json"
     version = "original-synthetic" if store.persist_directory.resolve() == BASE_DIR / "vector_db" else "unknown"
@@ -387,13 +400,15 @@ async def system_endpoint(principal: Authenticated) -> dict:
     return {
         "vector_store": store.backend,
         "corpus": version,
-        "configured_inference": MODEL if HostedSettings.from_environment() else "local-extractive",
+        "configured_inference": "local-extractive",
         "research_access": principal.role in research.ROLES,
         "admin": principal.role == "admin",
     }
 
 
 def _authorized_inventory(role: str) -> tuple[list[str], int]:
+    if modern.active():
+        return modern.inventory(role)
     return VectorStore().authorized_inventory(role)
 
 

@@ -18,7 +18,7 @@ def decision_record(response: RAGResponse) -> dict:
         "query_id": response.query_id,
         "role": response.user_role,
         "policy_version": POLICY_VERSION,
-        "configuration_version": CONFIGURATION_VERSION,
+        "configuration_version": response.pipeline_stages["release"].get("configuration_version", CONFIGURATION_VERSION),
         "authorized_evidence_ids": [source["chunk_id"] for source in response.source_traces],
         "decision": response.final_decision.value,
         "reason_code": response.reason_code,

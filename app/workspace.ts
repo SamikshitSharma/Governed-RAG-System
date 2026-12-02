@@ -2,6 +2,7 @@ export type System = {
   vector_store: string;
   corpus: string;
   configured_inference: string;
+  provider_status?: string;
   research_access: boolean;
   admin: boolean;
 };
@@ -12,6 +13,9 @@ export type Governance = {
   conflict_status: string;
   verification_status: string;
   inference_backend: string | null;
+  verification_backend?: string | null;
+  embedding_model?: string;
+  fallback_reason?: string | null;
   lifecycle: Record<string, string>;
   timings_ms: Record<string, number>;
 };

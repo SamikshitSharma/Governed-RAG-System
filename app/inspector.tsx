@@ -30,6 +30,9 @@ export default function Inspector({ result, progress, pending }: {
       <div><span>Conflict</span><strong>{label(governance.conflict_status)}</strong></div>
       <div><span>Verification</span><strong>{label(governance.verification_status)}</strong></div>
       <div><span>Inference used</span><strong>{inference(governance.inference_backend)}</strong></div>
+      {governance.verification_backend && <div><span>Verifier used</span><strong>{governance.verification_backend}</strong></div>}
+      {governance.embedding_model && <div><span>Embedding model</span><strong>{governance.embedding_model}</strong></div>}
+      {governance.fallback_reason && <div><span>Fallback</span><strong>Local extractive path</strong></div>}
     </div>}
   </section>;
 }

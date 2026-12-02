@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import tempfile
 from pathlib import Path
 
@@ -14,7 +15,12 @@ from config import ROLES_CONFIG
 from ingest import ingest_document_file
 from vector_store import VectorStore
 
-router = APIRouter(tags=["ingest"], dependencies=[Depends(require_admin)])
+def require_mutable_profile() -> None:
+    if os.environ.get("OP07_MODE") == "semantic":
+        raise HTTPException(status_code=403, detail="The development corpus is immutable.")
+
+
+router = APIRouter(tags=["ingest"], dependencies=[Depends(require_admin), Depends(require_mutable_profile)])
 SUPPORTED_SUFFIXES = {".pdf", ".docx", ".txt"}
 
 
