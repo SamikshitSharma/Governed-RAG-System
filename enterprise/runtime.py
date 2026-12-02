@@ -23,7 +23,8 @@ def execute(question, actor, observe=None, synthetic_confirmed=False):
         release = response.pipeline_stages["release"]
         release.update(configuration_version="op08-operational-v1", embedding_model=LOCAL_MODEL,
                        verification_backend="local-exact" if response.generated_answer else None,
-                       fallback_reason=reason, provider_usage=list(usage))
+                       fallback_reason=reason, provider_usage=list(usage),
+                       corpus=view.manifest["corpus"], catalog_generation=view.generation)
         if hosted:
             total = round(hosted["hosted_elapsed_ms"] + response.total_latency_ms, 2)
             release["timings_ms"].update(fallback_ms=response.total_latency_ms, total=total)
@@ -52,6 +53,7 @@ def system(actor):
     with Catalog().transaction() as db:
         state = db.execute("SELECT corpus,generation,dense_model FROM catalog_state WHERE id=1").fetchone()
     hosted = enabled() and actor.research and state["dense_model"] == EMBED
+    inspect = actor.role in {"admin", "auditor"}
     return {"profile": "operation08", "configured_vector_store": "sqlite-catalog",
             "vector_store": "sqlite-catalog", "corpus": state["corpus"], "catalog_generation": state["generation"],
             "learned_index": state["dense_model"], "local_fallback": LOCAL_MODEL,
@@ -59,5 +61,6 @@ def system(actor):
             "embedding_model": EMBED if hosted else LOCAL_MODEL,
             "configured_inference": GENERATE if hosted else "local-extractive",
             "verification_backend": VERIFY if hosted else "local-exact",
-            "admin": actor.role == "admin", "mutation_audit_access": actor.role in {"admin","auditor"},
-            "catalog": True, "research_access": False, "hosted_research": hosted}
+            "admin": actor.role == "admin", "mutation_audit_access": inspect,
+            "history_access": inspect, "inspect_details": inspect,
+            "catalog": True, "research_access": inspect, "hosted_research": hosted}

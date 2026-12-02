@@ -1,5 +1,6 @@
 """Regression checks for the reviewed application profile boundaries."""
 from pathlib import Path
+import base64
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -10,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from api.auth import Principal, require_principal
 from api.main import app
+from api.research import integration_projection
 from enterprise.catalog import Catalog, RUNTIME, hash_bytes
 from experiments.corpus import DATA, SyntheticStore, build_index, read, validate_index
 from modern_rag import runtime
@@ -70,6 +72,68 @@ class ReviewRegressions(unittest.TestCase):
         command = "import runpy,sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_path(sys.argv.pop(1), run_name='__main__')"
         subprocess.run([sys.executable, "-c", command, env_path, __file__, str(self.directory)],
                        check=True, timeout=25)
+
+    def test_citations_and_metadata_history_follow_the_active_role_and_version(self):
+        database = self.directory / "catalog.sqlite"
+        catalog = Catalog(database)
+        catalog.initialize()
+        credentials = {role: catalog.rotate("op08-" + role, role) for role in ("admin", "auditor", "public")}
+
+        def auth(role):
+            return {"Authorization": "Bearer " + credentials[role]}
+
+        client = TestClient(app)
+        source = {"filename": "work-instruction.txt", "title": "Work instruction", "authority": "public",
+                  "content_b64": base64.b64encode(b"Lead time: 3 days").decode()}
+        with patch("enterprise.catalog.DATABASE", database), patch.dict("os.environ", {"GOVERNED_RAG_PROFILE": "operation08"}):
+            created = client.post("/catalog", json={"operation": "create", **source}, headers=auth("admin"))
+            self.assertEqual(created.status_code, 200)
+            before = created.json()
+            document = before["document_id"]
+            cite = "/catalog-citation?chunk_id=" + document + "_" + before["version_id"] + "_000"
+            history = "/catalog-history?document_id=" + document
+            self.assertEqual(client.get(cite, headers=auth("public")).json()["body"], "Lead time: 3 days")
+            self.assertEqual(client.get(history, headers=auth("public")).status_code, 403)
+            self.assertEqual(client.get(history[:-1] + ("0" if history[-1] != "0" else "1"),
+                                        headers=auth("public")).status_code, 403)
+            change = client.post("/catalog", json={"operation": "reclassify", "document_id": document,
+                                                  "version_id": before["version_id"], "authority": "financial"},
+                                 headers=auth("admin"))
+            self.assertEqual(change.status_code, 200)
+            self.assertEqual(client.get(cite, headers=auth("public")).status_code, 404)
+            self.assertEqual(client.get(cite, headers=auth("admin")).status_code, 404)
+            self.assertEqual(client.get(history, headers=auth("auditor")).status_code, 404)
+            history_payload = client.get(history, headers=auth("admin"))
+            self.assertEqual(history_payload.status_code, 200)
+            self.assertEqual({entry["state"] for entry in history_payload.json()["versions"]}, {"active", "retired"})
+            self.assertNotIn("Lead time", history_payload.text)
+
+    def test_integration_projection_validates_digest_and_returns_only_aggregates(self):
+        # The production artifacts stay outside Git. Small hermetic fixtures check the projection.
+        from api import research
+        materials = [
+            {"cases": [{"expected": "answer", "decision": "refuse", "question": "private fixture"}]},
+            {"after": {"exact": 8, "case_count": 8}},
+            {"results": [{"expected": "refuse", "decision": "refuse"}]},
+            {"benchmark": {"cases": 120, "partitions": {"development": 35, "candidate-held-out": 85},
+                           "intent_families": 62, "executed": False, "independent_review": False}},
+        ]
+        import hashlib
+        import json
+        manifest = {}
+        for index, material in enumerate(materials):
+            source = self.directory / f"fixture-{index}.json"
+            encoded = json.dumps(material).encode()
+            source.write_bytes(encoded)
+            manifest[source.name] = hashlib.sha256(encoded).hexdigest()
+        with patch.object(research, "INTEGRATIONS", manifest):
+            projection = integration_projection(self.directory)
+            self.assertEqual([row["matches"] for row in projection["matrices"]], [0, 8, 1])
+            self.assertFalse(projection["benchmark"]["executed"])
+            self.assertNotIn("private fixture", json.dumps(projection))
+            source.write_bytes(b"{}")
+            with self.assertRaisesRegex(ValueError, "digest"):
+                integration_projection(self.directory)
 
 
 def demo_check(directory):

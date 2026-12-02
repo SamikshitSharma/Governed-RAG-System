@@ -1,7 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: "standalone",
-  distDir: process.env.GOVERNED_RAG_PROFILE === "operation08" ? ".next-operation08" : ".next",
+  distDir: process.env.GOVERNED_RAG_UI_BUILD === "operation09" ? ".next-operation09" :
+    process.env.GOVERNED_RAG_PROFILE === "operation08" ? ".next-operation08" : ".next",
   reactStrictMode: true,
 };
 

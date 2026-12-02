@@ -7,12 +7,12 @@ import binascii
 import json
 import sqlite3
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from api.auth import Authenticated
 from audit_logger import AuditLogger
@@ -130,6 +130,24 @@ def audit_endpoint(actor: Authenticated):
         raise to_http(exc) from None
 
 
+@router.get("/catalog-history")
+def history_endpoint(actor: Authenticated, document_id: Annotated[str, Query(pattern=r"^[a-f0-9]{32}$")]):
+    try:
+        generation, payload = profile().version_history(actor, document_id)
+        return CatalogRead(actor, generation, payload)
+    except (Rejected, sqlite3.Error) as exc:
+        raise to_http(exc) from None
+
+
+@router.get("/catalog-citation")
+def citation_endpoint(actor: Authenticated, chunk_id: Annotated[str, Query(pattern=r"^[a-f0-9]{32}_[a-f0-9]{32}_[0-9]{3}$")]):
+    try:
+        generation, payload = profile().citation(actor, chunk_id)
+        return CatalogRead(actor, generation, payload)
+    except (Rejected, sqlite3.Error) as exc:
+        raise to_http(exc) from None
+
+
 @router.post("/session-revoke")
 def sign_out(request: Request, actor: Authenticated):
     try:
@@ -143,6 +161,31 @@ def events(*items):
     return "".join("data: " + json.dumps(item, ensure_ascii=False) + "\n\n" for item in items)
 
 
+async def send_current(actor, generation, send_response, scope, receive, send):
+    try:
+        conn = await run_in_threadpool(Catalog().release_lock, actor, generation)
+    except (Rejected, sqlite3.Error):
+        return False
+    try:
+        async with asyncio.timeout(1):
+            await send_response(scope, receive, send)
+    finally:
+        conn.close()
+    return True
+
+
+class CatalogRead(JSONResponse):
+    def __init__(self, actor, generation, payload):
+        self.actor, self.generation = actor, generation
+        super().__init__(payload, headers={"Cache-Control": "no-store"})
+
+    async def __call__(self, scope, receive, send):
+        if not await send_current(self.actor, self.generation, super().__call__, scope, receive, send):
+            changed = JSONResponse({"detail": "catalog-view-changed"}, status_code=409,
+                                   headers={"Cache-Control": "no-store"})
+            await changed(scope, receive, send)
+
+
 class GuardedEvents(Response):
     """Serialize a single bounded ASGI body handoff against catalog mutations/revocations."""
 
@@ -154,6 +197,11 @@ class GuardedEvents(Response):
         self.generation = generation
         safe_governance = {k: v for k, v in response.pipeline_stages["release"].items()
                            if k not in {"provider_usage", "provider_calls"}}
+        if actor.role not in {"admin", "auditor"}:
+            for key in ("hosted_lifecycle", "hosted_timings", "hosted_elapsed_ms", "repair_attempts", "prompt_version"):
+                safe_governance.pop(key, None)
+            timing = safe_governance["timings_ms"].get("total")
+            safe_governance["timings_ms"] = {"total": timing} if timing is not None else {}
         if response.final_decision == DecisionType.ANSWER:
             body = events(
                 {"type": "chunk", "content": response.response_text},
@@ -168,9 +216,7 @@ class GuardedEvents(Response):
         super().__init__(body, headers={"Cache-Control": "no-store"})
 
     async def __call__(self, scope, receive, send):
-        try:
-            conn = await run_in_threadpool(Catalog().release_lock, self.actor, self.generation)
-        except (Rejected, sqlite3.Error):
+        if not await send_current(self.actor, self.generation, super().__call__, scope, receive, send):
             # The withheld response contains no source identities, draft or previous decision.
             safe = {"type": "refusal", "decision": "refuse", "reason_code": "query-snapshot-invalidated",
                     "reason": "Access or the active catalog changed while the query was running.",
@@ -180,11 +226,6 @@ class GuardedEvents(Response):
             await Response(events(safe), media_type=self.media_type,
                            headers={"Cache-Control": "no-store"})(scope, receive, send)
             return
-        try:
-            async with asyncio.timeout(1):
-                await super().__call__(scope, receive, send)
-        finally:
-            conn.close()
         await run_in_threadpool(AuditLogger().log_rag_response, self.result)
 
 

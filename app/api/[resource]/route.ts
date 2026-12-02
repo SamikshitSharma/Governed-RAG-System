@@ -2,11 +2,15 @@ import { proxyBackend } from "../backend";
 
 export const dynamic = "force-dynamic";
 
-export function GET(request: Request, { params }: { params: { resource: string } }) {
-  switch (params.resource) {
+export async function GET(request: Request, { params }: { params: Promise<{ resource: string }> }) {
+  const {resource} = await params;
+  switch (resource) {
     case "catalog":
     case "catalog-audit":
-      return proxyBackend(request, "/" + params.resource);
+      return proxyBackend(request, "/" + resource);
+    case "catalog-history":
+    case "catalog-citation":
+      return proxyBackend(request, "/" + resource + new URL(request.url).search);
     case "documents":
       return proxyBackend(request, "/documents");
     case "session":
@@ -22,8 +26,9 @@ export function GET(request: Request, { params }: { params: { resource: string }
   }
 }
 
-export function POST(request: Request, { params }: { params: { resource: string } }) {
-  switch (params.resource) {
+export async function POST(request: Request, { params }: { params: Promise<{ resource: string }> }) {
+  const {resource} = await params;
+  switch (resource) {
     case "catalog":
       return proxyBackend(request, "/catalog", 36 * 1024);
     case "session-revoke":

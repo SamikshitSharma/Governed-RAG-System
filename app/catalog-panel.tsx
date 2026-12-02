@@ -1,135 +1,314 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { FileText, Plus, RotateCw, Search } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { label } from "./workspace";
+import { label, readJson, RequestError } from "./workspace";
+import type { Send } from "./workspace";
 
 type DocumentRecord = {
   document_id: string; version_id: string; filename: string; title: string; authority: string;
-  provenance: string; effective: string; expires: string | null; chunk_count: number;
+  provenance: string; scope: string; effective: string; expires: string | null; chunk_count: number;
 };
-type Entry = {
+type Version = Omit<DocumentRecord, "document_id"> & { state: "active" | "retired"; created_at: number };
+type AuditEntry = {
   seq: number; request_id: string; actor: string; role: string; action: string; result: string;
   document_id: string | null; version_id: string | null; previous_authority: string | null;
   resulting_authority: string | null; reason: string | null; at: number;
 };
-type Send = (path: string, options?: RequestInit) => Promise<Response>;
-const authorities = ["public","employee","engineering","management","legal","executive","financial","strategic"];
+type Operation = "create" | "replace" | "reclassify" | "delete";
+type Edit = { operation: "create"; record?: undefined } | { operation: Exclude<Operation, "create">; record: DocumentRecord };
 
-async function read(response: Response) {
-  const payload = await response.json();
-  if (!response.ok) throw new Error(typeof payload.detail === "string" ? label(payload.detail.replaceAll("-", "_")) : "Request rejected.");
-  return payload;
+const authorities = ["public","employee","engineering","management","legal","executive","financial","strategic"];
+const operationLabels = {create:"Upload document", replace:"Replace document", reclassify:"Reclassify document", delete:"Delete document"};
+const statusMessages: Record<string, string> = {
+  "duplicate-active-filename": "A document with this filename is already active. Open that document to replace it.",
+  "filename-or-identifier-conflict": "The server rejected a duplicate filename or identifier.",
+  "version-conflict": "The active version changed. The inventory is being refreshed. Review the new version before trying again.",
+  "catalog-capacity-limit": "The catalog has reached its active chunk limit.",
+  "invalid-filename": "Use a simple .txt filename with letters, numbers, spaces, underscores, periods or hyphens.",
+};
+const timestamp = (value: number) => new Date(value * 1000).toLocaleString();
+
+function Message({ text, error }: { text: string; error?: boolean }) {
+  if (!text) return null;
+  return <p className={error ? "notice alert" : "notice"} role={error ? "alert" : "status"}>{text}</p>;
 }
 
-export default function CatalogPanel({ send, admin, auditor, refresh }: {
-  send: Send; admin: boolean; auditor: boolean; refresh: () => void;
-}) {
-  const [docs, setDocs] = useState<DocumentRecord[]>([]);
-  const [selected, setSelected] = useState("");
-  const [operation, setOperation] = useState("create");
-  const [events, setEvents] = useState<Entry[]>([]);
-  const [status, setStatus] = useState("");
-  const [pending, setPending] = useState(false);
-  const [revision, setRevision] = useState(0);
-  const record = docs.find(doc => doc.document_id === selected);
+function DocumentDetails({ record, send, history }: {record: DocumentRecord; send: Send; history: boolean}) {
+  const [versions, setVersions] = useState<{versions: Version[]; has_more: boolean} | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
   useEffect(() => {
-    let current = true;
-    async function load() {
-      try {
-        const [inventory, audit] = await Promise.all([
-          send("/api/catalog").then(read),
-          auditor ? send("/api/catalog-audit").then(read) : Promise.resolve({events: []}),
-        ]);
-        if (current) { setDocs(inventory.documents); setEvents(audit.events); }
-      } catch (error) {
-        if (current) setStatus(error instanceof Error ? error.message : "Catalog unavailable.");
-      }
-    }
-    void load();
-    return () => { current = false; };
-  }, [send, auditor, revision]);
+    if (!loading) return;
+    const ctrl = new AbortController();
+    send("/api/catalog-history?document_id=" + encodeURIComponent(record.document_id), {signal: ctrl.signal})
+      .then(readJson<{versions: Version[]; has_more: boolean}>)
+      .then(value => { if (!ctrl.signal.aborted) { setVersions(value); setLoading(false); } })
+      .catch(() => { if (!ctrl.signal.aborted) { setError("The version history is unavailable. Refresh the inventory and try again."); setLoading(false); } });
+    return () => ctrl.abort();
+  }, [send, record.document_id, loading]);
+
+  return <div className="document-detail">
+    <h3><FileText size={17}/>{record.title}</h3>
+    <dl className="definition-grid">
+      <div><dt>Document ID</dt><dd className="hash">{record.document_id}</dd></div>
+      <div><dt>Active version</dt><dd className="hash">{record.version_id}</dd></div>
+      <div><dt>Classification</dt><dd>{label(record.authority)}</dd></div>
+      <div><dt>Provenance</dt><dd>{record.provenance}</dd></div>
+      <div><dt>Scope</dt><dd>{record.scope}</dd></div>
+      <div><dt>Effective / expires</dt><dd>{record.effective} / {record.expires ?? "No expiry"}</dd></div>
+    </dl>
+    {history && <div className="history">
+      <button type="button" className="secondary" onClick={() => {
+        if (versions) setVersions(null);
+        else { setError(""); setLoading(true); }
+      }} disabled={loading}>{loading ? "Loading versions…" : versions ? "Hide version history" : "Load version history"}</button>
+      <Message text={error} error/>
+      {versions && <>
+        <p className="muted">Authorized version metadata. Retired versions are excluded from retrieval.</p>
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Document versions">
+          <table><thead><tr><th scope="col">Version</th><th scope="col">State</th><th scope="col">Classification</th><th scope="col">Created</th></tr></thead>
+            <tbody>{versions.versions.map(item => <tr key={item.version_id}>
+              <td className="hash">{item.version_id}</td><td>{label(item.state)}</td>
+              <td>{label(item.authority)}</td><td>{timestamp(item.created_at)}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+        {versions.has_more && <p className="muted">Showing the 100 most recent authorized versions.</p>}
+      </>}
+    </div>}
+  </div>;
+}
+
+function MutationDialog({ edit, send, close, complete, conflict }: {
+  edit: Edit; send: Send; close: () => void; complete: (state: string) => void; conflict: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const request = useRef<AbortController | null>(null);
+  const {operation, record} = edit;
+  const upload = operation === "create" || operation === "replace";
+  useEffect(() => {
+    dialog.current?.showModal();
+    return () => request.current?.abort();
+  }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    const body: Record<string, string> = {operation};
-    if (operation !== "create") {
-      if (!record) return;
-      body.document_id = record.document_id;
-      body.version_id = record.version_id;
+    if (busy) return;
+    const data = new FormData(event.currentTarget);
+    const payload: Record<string, string> = {operation};
+    if (record) {
+      payload.document_id = record.document_id;
+      payload.version_id = record.version_id;
     }
-    setPending(true); setStatus("Validating and indexing…");
+    const ctrl = new AbortController();
+    request.current = ctrl;
+    setError("");
+    setBusy(true);
     try {
-      if (operation !== "delete") body.authority = String(data.get("authority") ?? "");
-      if (operation === "create" || operation === "replace") {
+      if (operation !== "delete") payload.authority = String(data.get("authority") ?? "");
+      if (upload) {
         const file = data.get("file");
-        if (!(file instanceof File) || !file.size || file.size > 24 * 1024) throw new Error("Choose a nonempty TXT file of at most 24 KiB.");
-        body.filename = file.name;
-        body.title = String(data.get("title") ?? "");
-        body.scope = String(data.get("scope") ?? "");
-        const effective = String(data.get("effective") ?? "");
-        const expires = String(data.get("expires") ?? "");
-        if (effective) body.effective = effective;
-        if (expires) body.expires = expires;
-        let binary = "";
-        for (const byte of new Uint8Array(await file.arrayBuffer())) binary += String.fromCharCode(byte);
-        body.content_b64 = btoa(binary);
+        if (!(file instanceof File) || !file.size || file.size > 24 * 1024 || !file.name.toLowerCase().endsWith(".txt")) {
+          throw new Error("Choose a nonempty TXT file up to 24 KiB.");
+        }
+        for (const field of ["title", "scope", "effective", "expires"]) {
+          const value = String(data.get(field) ?? "").trim();
+          if (value) payload[field] = value;
+        }
+        payload.filename = file.name;
+        let bytes = "";
+        for (const code of new Uint8Array(await file.arrayBuffer())) bytes += String.fromCharCode(code);
+        payload.content_b64 = btoa(bytes);
       }
-      const result = await read(await send("/api/catalog", {
-        method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(body),
-      }));
-      setStatus(label(result.state) + ". Version " + result.version_id);
-      form.reset(); setSelected(""); setRevision(value => value + 1); refresh();
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Mutation failed.");
-      setRevision(value => value + 1);
-    } finally { setPending(false); }
+      const result = await send("/api/catalog", {method:"POST", signal: ctrl.signal, headers:{"Content-Type":"application/json"},
+        body: JSON.stringify(payload)}).then(readJson<{state: string}>);
+      if (!ctrl.signal.aborted) {
+        dialog.current?.close();
+        complete(result.state);
+      }
+    } catch (failure) {
+      if (ctrl.signal.aborted) return;
+      if (failure instanceof RequestError) {
+        if ((failure.status === 409 || failure.status === 404) && record) {
+          dialog.current?.close();
+          conflict();
+          return;
+        }
+        setError(statusMessages[failure.message] ?? (failure.status === 429 ? "The operation limit was reached. Wait a minute and try again."
+          : failure.status === 403 ? "This account cannot change documents."
+          : failure.status === 409 ? "The filename conflicts with an active document."
+          : failure.status === 422 ? "The server rejected the filename, classification or document contents. Check the TXT requirements and dates."
+          : "The catalog could not complete the request. Refresh the inventory before retrying."));
+      } else setError(failure instanceof Error ? failure.message : "The document request failed.");
+    } finally { if (!ctrl.signal.aborted) setBusy(false); }
   }
 
-  return <section className="panel">
-    <h3>Versioned document catalog</h3>
-    <ul className="inventory">{docs.map(doc => <li key={doc.document_id}>
-      <strong>{doc.title}</strong> · {label(doc.authority)} · {doc.chunk_count} chunks
-      <br/><small>{doc.filename} · version {doc.version_id} · effective {doc.effective}{doc.expires ? " to " + doc.expires : ""}</small>
-    </li>)}</ul>
-    {admin && <form onSubmit={submit} className="form-stack">
-      <h4>Document administration</h4>
-      <label htmlFor="catalog-operation">Operation</label>
-      <select id="catalog-operation" value={operation} onChange={e => setOperation(e.target.value)}>
-        {["create","replace","reclassify","delete"].map(value => <option key={value} value={value}>{label(value)}</option>)}
-      </select>
-      {operation !== "create" && <>
-        <label htmlFor="catalog-document">Document and current version</label>
-        <select id="catalog-document" required value={selected} onChange={e => setSelected(e.target.value)}>
-          <option value="">Select a document</option>
-          {docs.map(doc => <option value={doc.document_id} key={doc.document_id}>{doc.title} · {doc.version_id}</option>)}
-        </select>
+  return <dialog ref={dialog} aria-labelledby="edit-title" onCancel={event => {
+    if (busy) event.preventDefault();
+  }} onClose={close}>
+    <form className="form-stack" onSubmit={submit}>
+      <h2 id="edit-title">{operationLabels[operation]}</h2>
+      {record && <div className="version-target"><strong>{record.title}</strong><small>Expected version <span className="hash">{record.version_id}</span></small></div>}
+      {operation === "delete" && <p>The document and its versions will leave active retrieval. Retired data remains in the restricted catalog under the current retention policy.</p>}
+      {operation === "reclassify" && <p>The new classification creates a new version and updates which roles can retrieve it.</p>}
+      {upload && <p className="muted">Use a fictional UTF-8 TXT file up to 24 KiB. Separate paragraphs with blank lines.</p>}
+      <fieldset disabled={busy} className="form-stack">
+        {operation !== "delete" && <label>Classification
+          <select name="authority" defaultValue={record?.authority ?? "public"} required>
+            {authorities.map(item => <option value={item} key={item}>{label(item)}</option>)}
+          </select>
+        </label>}
+        {upload && <>
+          <label>TXT file<input name="file" type="file" accept=".txt,text/plain" required/></label>
+          <label>Title<input name="title" maxLength={160} defaultValue={record?.title} required/></label>
+          <label>Scope<input name="scope" maxLength={160} defaultValue={record?.scope}/></label>
+          <div className="form-grid">
+            <label>Effective date<input name="effective" type="date" defaultValue={record?.effective}/></label>
+            <label>Expires on<input name="expires" type="date" defaultValue={record?.expires ?? undefined}/></label>
+          </div>
+        </>}
+      </fieldset>
+      <Message text={error} error/>
+      {busy && <p role="status">Waiting for catalog validation and publication…</p>}
+      <div className="form-actions"><button type="button" className="secondary" disabled={busy} onClick={() => dialog.current?.close()}>Cancel</button>
+        <button className={operation === "delete" ? "danger" : "primary"} disabled={busy}>
+          {operation === "delete" ? "Confirm deletion" : operationLabels[operation]}
+        </button>
+      </div>
+    </form>
+  </dialog>;
+}
+
+export default function CatalogPanel({ send, admin, history, generation, onMutation }: {
+  send: Send; admin: boolean; history: boolean; generation?: number; onMutation: () => void;
+}) {
+  const [data, setData] = useState<{docs: DocumentRecord[]; generation?: number; revision: number} | null>(null);
+  const [search, setSearch] = useState("");
+  const [classification, setClassification] = useState("");
+  const [selection, setSelection] = useState("");
+  const [edit, setEdit] = useState<Edit | null>(null);
+  const [feedback, setFeedback] = useState("");
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const tableHeading = useRef<HTMLHeadingElement>(null);
+  const detailsRegion = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    send("/api/catalog", {signal: ctrl.signal}).then(readJson<{documents: DocumentRecord[]}>)
+      .then(value => { if (!ctrl.signal.aborted) { setData({docs: value.documents, generation, revision}); setError(""); } })
+      .catch(() => { if (!ctrl.signal.aborted) { setData(null); setError("The authorized document inventory could not be loaded."); } });
+    return () => ctrl.abort();
+  }, [generation, revision, send]);
+
+  const latest = data?.generation === generation && data?.revision === revision ? data : null;
+  const docs = latest?.docs ?? [];
+  const record = docs.find(item => item.document_id === selection);
+  const term = search.trim().toLocaleLowerCase();
+  const visible = docs.filter(item => (!classification || item.authority === classification) &&
+    (!term || [item.title, item.filename, item.document_id, item.version_id].some(value => value.toLocaleLowerCase().includes(term))));
+  const refresh = () => { setError(""); setSelection(""); setRevision(value => value + 1); };
+
+  return <section className="surface catalog" aria-labelledby="catalog-heading">
+    <div className="section-heading">
+      <div><h2 id="catalog-heading" ref={tableHeading} tabIndex={-1}>Document inventory</h2>
+        {latest && <p className="muted">{visible.length} of {docs.length} authorized documents</p>}</div>
+      <div className="action-group"><button className="secondary" onClick={refresh}><RotateCw size={16}/> Refresh</button>
+        {admin && <button className="primary" onClick={() => { setFeedback(""); setEdit({operation:"create"}); }}><Plus size={17}/> Upload document</button>}</div>
+    </div>
+    <div className="table-filters">
+      <label><span>Search documents</span><div className="search-field"><Search size={17}/>
+        <input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Title, filename or ID"/>
+      </div></label>
+      <label>Classification<select value={classification} onChange={event => setClassification(event.target.value)}>
+        <option value="">All classifications</option>
+        {authorities.filter(value => docs.some(item => item.authority === value)).map(value => <option key={value} value={value}>{label(value)}</option>)}
+      </select></label>
+    </div>
+    <Message text={feedback}/>
+    <Message text={error} error/>
+    {!latest && !error && <p role="status" className="table-state">Loading authorized documents…</p>}
+    {latest && visible.length === 0 && <p className="table-state">{docs.length ? "No documents match your filters." : "No documents are available to your role."}</p>}
+    <div id="selected-document" ref={detailsRegion} tabIndex={-1}>
+      {record && <>
+        <DocumentDetails key={record.version_id} record={record} history={history} send={send}/>
+        {admin && <div className="action-group document-actions">
+          {(["replace", "reclassify", "delete"] as const).map(operation => <button key={operation}
+            className={operation === "delete" ? "secondary critical" : "secondary"}
+            onClick={() => { setFeedback(""); setEdit({operation, record}); }}>{operationLabels[operation]}</button>)}
+        </div>}
       </>}
-      {operation !== "delete" && <>
-        <label htmlFor="catalog-authority">Authority</label>
-        <select id="catalog-authority" name="authority" required defaultValue="public">
-          {authorities.map(value => <option key={value} value={value}>{label(value)}</option>)}
-        </select>
-      </>}
-      {(operation === "create" || operation === "replace") && <>
-        <label htmlFor="catalog-file">Synthetic UTF-8 TXT file (24 KiB maximum)</label>
-        <input id="catalog-file" name="file" type="file" accept=".txt,text/plain" required/>
-        <label htmlFor="catalog-title">Title</label><input id="catalog-title" name="title" maxLength={160} required/>
-        <label htmlFor="catalog-scope">Scope</label><input id="catalog-scope" name="scope" maxLength={160}/>
-        <label htmlFor="catalog-effective">Effective date</label><input id="catalog-effective" name="effective" type="date"/>
-        <label htmlFor="catalog-expires">Expiration date</label><input id="catalog-expires" name="expires" type="date"/>
-      </>}
-      {operation === "delete" && <label><input required type="checkbox"/> Confirm deletion of this version from active retrieval</label>}
-      <button className="primary" disabled={pending}>{label(operation)} document</button>
-    </form>}
-    {!!status && <p role="status">{status}</p>}
-    {auditor && <details><summary>Mutation audit</summary>
-      <ul>{events.map(entry => <li key={entry.seq}>
-        {new Date(entry.at * 1000).toLocaleString()} · {entry.actor} ({entry.role}) · {entry.action} · {entry.result}
-        {entry.reason && " · " + entry.reason}{entry.version_id && " · version " + entry.version_id}
-      </li>)}</ul>
-    </details>}
+    </div>
+    {!!visible.length && <div className="table-wrap" tabIndex={0} role="region" aria-label="Authorized document inventory">
+      <table className="catalog-table">
+        <thead><tr><th scope="col">Document</th><th scope="col">Classification</th><th scope="col">Current version</th><th scope="col">Effective</th></tr></thead>
+        <tbody>{visible.map(item => <tr key={item.document_id} className={selection === item.document_id ? "selected" : ""}>
+          <th scope="row"><button className="table-link" aria-expanded={selection === item.document_id} aria-controls="selected-document"
+            onClick={() => {
+              if (selection === item.document_id) setSelection("");
+              else {
+                setSelection(item.document_id);
+                requestAnimationFrame(() => detailsRegion.current?.focus());
+              }
+            }}>{item.title}</button><small>{item.filename}</small></th>
+          <td><span className="badge neutral">{label(item.authority)}</span></td>
+          <td><code title={item.version_id}>{item.version_id.slice(0, 10)}</code></td>
+          <td>{item.effective}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
+    {edit && <MutationDialog edit={edit} send={send} close={() => setEdit(null)}
+      complete={state => { setEdit(null); setFeedback(state === "deleted" ? "Document removed from active retrieval." :
+        "The new version is active."); refresh(); onMutation(); requestAnimationFrame(() => tableHeading.current?.focus()); }}
+      conflict={() => { setEdit(null); setFeedback("The document changed. Review the refreshed inventory and select the current version before retrying.");
+        refresh(); onMutation(); requestAnimationFrame(() => tableHeading.current?.focus()); }}/>}
+  </section>;
+}
+
+export function AuditPanel({ send }: { send: Send }) {
+  const [entries, setEntries] = useState<AuditEntry[] | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [result, setResult] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const ctrl = new AbortController();
+    send("/api/catalog-audit", {signal: ctrl.signal}).then(readJson<{events: AuditEntry[]}>)
+      .then(data => { if (!ctrl.signal.aborted) { setEntries(data.events); setError(""); } })
+      .catch(() => { if (!ctrl.signal.aborted) { setEntries(null); setError("The administrative audit is unavailable."); } });
+    return () => ctrl.abort();
+  }, [revision, send]);
+
+  const shown = entries?.filter(entry => !result || entry.result === result) ?? [];
+  return <section className="surface">
+    <div className="section-heading"><div><h2>Mutation records</h2><p className="muted">Up to 100 recent records, newest first.</p></div>
+      <button className="secondary" onClick={() => { setEntries(null); setError(""); setRevision(value => value + 1); }}><RotateCw size={16}/> Refresh</button></div>
+    <label className="audit-filter">Result<select value={result} onChange={event => setResult(event.target.value)}>
+      <option value="">All results</option>
+      {[...new Set(entries?.map(entry => entry.result))].map(value => <option key={value} value={value}>{label(value)}</option>)}
+    </select></label>
+    <Message text={error} error/>
+    {!entries && !error && <p role="status">Loading mutation records…</p>}
+    {entries && !shown.length && <p>No matching mutation records.</p>}
+    {!!shown.length && <div className="table-wrap" tabIndex={0} role="region" aria-label="Mutation audit records">
+      <table><thead><tr><th scope="col">Timestamp</th><th scope="col">Actor</th><th scope="col">Operation</th><th scope="col">Result</th><th scope="col">Record</th></tr></thead>
+        <tbody>{shown.map(entry => <tr key={entry.seq}>
+          <td>{timestamp(entry.at)}</td><td><strong>{entry.actor}</strong><small>{label(entry.role)}</small></td>
+          <td>{label(entry.action)}</td><td><span className={"badge " + (entry.result === "rejected" ? "refuse" : "neutral")}>{label(entry.result)}</span></td>
+          <td><details><summary>Details</summary><dl className="audit-details">
+            <dt>Transaction</dt><dd className="hash">{entry.request_id}</dd>
+            {entry.document_id && <><dt>Document</dt><dd className="hash">{entry.document_id}</dd></>}
+            {entry.version_id && <><dt>Version</dt><dd className="hash">{entry.version_id}</dd></>}
+            {(entry.previous_authority || entry.resulting_authority) && <><dt>Classification</dt>
+              <dd>{entry.previous_authority ?? "—"} → {entry.resulting_authority ?? "—"}</dd></>}
+            {entry.reason && <><dt>Reason</dt><dd>{entry.reason}</dd></>}
+          </dl></details></td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
+    <p className="muted audit-note">These records describe administrative mutations. Query release stages are available in the Governance Inspector.</p>
   </section>;
 }

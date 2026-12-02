@@ -1,4 +1,4 @@
-import { BarChart3, FlaskConical } from "lucide-react";
+import { BarChart3 } from "lucide-react";
 import type { Metric, Research } from "./workspace";
 import { label } from "./workspace";
 
@@ -28,10 +28,35 @@ export default function ResearchPanel({ data }: { data: Research }) {
   const keys = Object.keys(data.definitions);
   const executions = Object.values(data.results).reduce((total, row) => total + row.completed, 0);
   return <div className="stack">
-    <section className="panel research-intro">
-      <div className="eyebrow"><FlaskConical size={16}/> EXPLORATORY PILOT</div>
-      <h2>Research laboratory</h2>
-      <p>Local extractive generation with provisional annotations. Read-only aggregate results.</p>
+    {data.integration && <section className="surface">
+      <h2>Recorded live integration</h2>
+      <p className="muted">Expected terminal decision matches from separate development runs.</p>
+      <div className="table-wrap" role="region" aria-label="Historical live integration matrices" tabIndex={0}>
+        <table><thead><tr><th scope="col">Operation</th><th scope="col">Run</th><th scope="col">Decision matches</th></tr></thead>
+          <tbody>{data.integration.matrices.map(run => <tr key={run.operation}>
+            <th scope="row">{run.operation}</th><td>{run.title}</td><td>{run.matches}/{run.cases}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+      <p className="notice">In Operation 08, the Engineering query reached the verification deadline. The local path withheld the answer.</p>
+      <details><summary>Verified integration artifacts</summary><dl className="provenance-list">
+        {data.integration.provenance.map(item => <div key={item.source}><dt>{item.source}</dt><dd className="hash">{item.sha256}</dd></div>)}
+      </dl></details>
+    </section>}
+    {data.integration && <section className="surface">
+      <h2>Expanded benchmark candidate</h2>
+      <p className="muted">Provisional annotations await independent review. This benchmark has not been executed.</p>
+      <dl className="definition-grid">
+        <div><dt>Candidate cases</dt><dd>{data.integration.benchmark.cases}</dd></div>
+        <div><dt>Development</dt><dd>{data.integration.benchmark.partitions.development}</dd></div>
+        <div><dt>Candidate held-out</dt><dd>{data.integration.benchmark.partitions["candidate-held-out"]}</dd></div>
+        <div><dt>Intent families</dt><dd>{data.integration.benchmark.intent_families}</dd></div>
+      </dl>
+    </section>}
+    {data.integration === null && <p className="notice" role="status">Verified integration matrices and expanded benchmark metadata are unavailable.</p>}
+    <section className="surface research-intro">
+      <h2>Frozen exploratory B0–B3 pilot</h2>
+      <p className="muted">Local extractive generation with provisional annotations. Read-only aggregate results.</p>
       <div className="research-facts">
         <span><strong>{data.documents}</strong> documents</span>
         <span><strong>{data.cases}</strong> scenarios</span>
@@ -44,13 +69,17 @@ export default function ResearchPanel({ data }: { data: Research }) {
         <dt>SHA-256</dt><dd className="hash">{data.provenance.sha256}</dd>
       </dl></details>
     </section>
-    <div className="config-grid">
-      {keys.map((key) => <article className="panel config" key={key}><strong>{key}</strong><p>{data.definitions[key]}</p><small>{data.results[key].completed}/{data.results[key].attempted} completed · {data.results[key].failures} failures</small></article>)}
-    </div>
-    <section className="panel">
+    <section className="surface">
+      <h3>Experimental configurations</h3>
+      <dl className="config-list">
+        {keys.map(key => <div key={key}><dt>{key}</dt><dd>{data.definitions[key]}
+          <small>{data.results[key].completed}/{data.results[key].attempted} completed · {data.results[key].failures} failures</small></dd></div>)}
+      </dl>
+    </section>
+    <section className="surface">
       <h3 className="icon-title"><BarChart3 size={18}/> Natural-output comparison</h3>
       <p className="muted">Exact decision match measures terminal choices. Fact correctness uses a separate rubric.</p>
-      <div className="table-wrap"><table><caption className="sr-only">Pilot metric numerators and denominators by configuration</caption>
+      <div className="table-wrap" role="region" aria-label="Frozen pilot comparison" tabIndex={0}><table><caption className="sr-only">Pilot metric numerators and denominators by configuration</caption>
         <thead><tr><th scope="col">Measure</th>{keys.map(key => <th scope="col" key={key}>{key}</th>)}</tr></thead>
         <tbody>{metrics.map(([metric, name]) => <tr key={metric}>
           <th scope="row">{name}</th>{keys.map(key => {
@@ -67,17 +96,17 @@ export default function ResearchPanel({ data }: { data: Research }) {
         })}</tr></tbody>
       </table></div>
     </section>
-    <section className="panel">
+    <section className="surface">
       <h3>Repeatability and limitations</h3>
       <p>{data.natural_parity}</p>
       <p>{data.repeat.decision_matches}/{data.repeat.rows_per_run} decisions matched on repeat, along with {data.repeat.released_answer_matches}/{data.repeat.rows_per_run} released-answer fields and {data.repeat.semantic_rows_matching}/{data.repeat.rows_per_run} full comparisons.</p>
-      <p><strong>{data.mismatch.label}.</strong> The label expected {data.mismatch.expected}; B3 returned {data.mismatch.observed}.</p>
+      <p><strong>{data.mismatch.label}.</strong> The label expected {data.mismatch.expected}, and B3 returned {data.mismatch.observed}.</p>
       <p className="muted">Candidate search and context selection differ across stages. Retrieval varied across index rebuilds. Human adjudication is pending, and these results do not establish hosted model performance.</p>
     </section>
-    <section className="panel">
+    <section className="surface">
       <h3>Controlled fault injection</h3>
       <p className="muted">Deliberately modified drafts. These runs are separate from the natural-output comparison.</p>
-      <div className="table-wrap"><table><thead><tr><th scope="col">Fault</th><th scope="col">Configuration</th><th scope="col">Decision</th><th scope="col">Repairs</th></tr></thead>
+      <div className="table-wrap" role="region" aria-label="Injected-fault results" tabIndex={0}><table><thead><tr><th scope="col">Fault</th><th scope="col">Configuration</th><th scope="col">Decision</th><th scope="col">Repairs</th></tr></thead>
         <tbody>{data.faults.map(row => <tr key={row.fault + row.configuration}><th scope="row">{label(row.fault)}</th><td>{row.configuration}</td><td>{row.decision.toUpperCase()}</td><td>{row.repairs}</td></tr>)}</tbody>
       </table></div>
     </section>

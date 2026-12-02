@@ -208,7 +208,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(
-    title="Governed Cloud Hosted RAG API",
+    title="Governed RAG API",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -404,7 +404,9 @@ async def health_endpoint() -> StatusResponse:
 
 
 @app.get("/session")
-async def session_endpoint(principal: Authenticated) -> dict[str, str]:
+async def session_endpoint(principal: Authenticated) -> dict:
+    if enterprise_active():
+        return {"role": principal.role, "subject": principal.subject, "can_revoke": True}
     return {"role": principal.role}
 
 

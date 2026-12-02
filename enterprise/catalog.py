@@ -364,6 +364,47 @@ class Catalog:
                                  WHERE d.deleted=0 ORDER BY v.filename,d.id""")
             return [dict(r) | {"state": "active"} for r in rows if permits(actor.role, r["authority"], json.loads(r["acl"]))]
 
+    def version_history(self, actor: Principal, document: str):
+        with self.transaction() as db:
+            if actor.role not in {"admin", "auditor"}:
+                raise Rejected(403, "operation-not-permitted")
+            generation, current = self._inspect_active(db, actor, document)
+            rows = db.execute("""SELECT id version_id, predecessor, filename, title, authority, acl,
+                                        provenance, scope, effective, expires, chunk_count, created_at
+                                 FROM versions WHERE doc_id=? ORDER BY created_at DESC,id""", (document,))
+            versions = []
+            for row in rows:
+                if permits(actor.role, row["authority"], json.loads(row["acl"])):
+                    visible = {key: row[key] for key in row.keys() if key not in {"acl", "predecessor"}}
+                    visible["state"] = "active" if row["version_id"] == current else "retired"
+                    versions.append(visible)
+                    if len(versions) == 101:
+                        break
+            return generation, {"versions": versions[:100], "has_more": len(versions) > 100}
+
+    def citation(self, actor: Principal, chunk: str):
+        document, version, position = chunk.split("_")
+        with self.transaction() as db:
+            generation, current = self._inspect_active(db, actor, document)
+            if version != current:
+                raise Rejected(404, "evidence-unavailable")
+            row = db.execute("""SELECT v.title,v.filename,v.authority,v.provenance,c.body,c.checksum
+                                FROM versions v JOIN chunks c ON c.version_id=v.id
+                                WHERE v.id=? AND c.pos=?""", (version, int(position))).fetchone()
+            if not row or hash_bytes(row["body"].encode()) != row["checksum"]:
+                raise Rejected(404, "evidence-unavailable")
+            return generation, {field: row[field] for field in ("title", "filename", "authority", "provenance", "body")}
+
+    def _inspect_active(self, db, actor: Principal, document: str):
+        if self.identity(db, actor.session_digest) != actor:
+            raise Rejected(401, "session-inactive")
+        current = db.execute("""SELECT v.id,v.authority,v.acl FROM documents d
+                                JOIN versions v ON v.id=d.current_version WHERE d.id=? AND d.deleted=0""",
+                             (document,)).fetchone()
+        if not current or not permits(actor.role, current["authority"], json.loads(current["acl"])):
+            raise Rejected(404, "evidence-unavailable")
+        return db.execute("SELECT generation FROM catalog_state WHERE id=1").fetchone()[0], current["id"]
+
     def review_mutations(self, actor: Principal):
         with self.transaction() as db:
             if self.identity(db, actor.session_digest) != actor:

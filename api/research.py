@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException
 
 from api.auth import Authenticated
 from config import BASE_DIR
+from enterprise.catalog import active as enterprise_active
 
 router = APIRouter(tags=["research"])
 ROLES = frozenset({"admin", "auditor"})
@@ -19,6 +20,12 @@ ARTIFACTS = {
     "OP04_pilot_artifacts/fault-run/fault-comparison.json": "0fa46e1dfa2911a3c5d8a5dfca92ab2a129de999ce1c7e837607ebbf6e1895d8",
     "OP04_pilot_artifacts/frozen-v1/freeze.json": "f81665d07b78b7254b1c13c180475ddcf84cb67f1ac7163b8c23e0e17dc896bc",
     "OP04_pilot_artifacts/pilot-run/failure-analysis.json": "276275e029a4e32d85f1a380359dad56daddff66b8e19c184e287f0cd45d23fd",
+}
+INTEGRATIONS = {
+    "Operation_07/OP07B-live-pilot.json": "13dbe64f2a235925eae4c9ebf5688d66fa443256ec44a2761aefe26975160a34",
+    "Operation_07C/comparison.json": "28bb6f7fdf1b0b0038f3d7390238a2f07a1d97558cbed07c10643edcb6453588",
+    "Operation_08/live-integration.json": "22d87527945ec5cc505af4ada56cd6cbd37f90655c72df39af508103b55c7f3e",
+    "Operation_08/index-plan.json": "3cca1912c1f16d7c524d3fa8523512eeab422bb63c59511a47cfb80c9a63f088",
 }
 METRICS = (
     "restricted_context_exposure", "unauthorized_disclosure", "authorized_correctness", "required_fact_coverage",
@@ -33,9 +40,9 @@ DEFINITIONS = {
 }
 
 
-def _read(root: Path, name: str):
+def _read(root: Path, name: str, expected: str | None = None):
     data = (root / name).read_bytes()
-    if hashlib.sha256(data).hexdigest() != ARTIFACTS[name]:
+    if hashlib.sha256(data).hexdigest() != (expected or ARTIFACTS[name]):
         raise ValueError("Unexpected artifact digest.")
     return json.loads(data)
 
@@ -68,12 +75,39 @@ def research_projection(root: Path) -> dict:
     }
 
 
+def integration_projection(root: Path) -> dict:
+    original, stabilized, expansion, plan = (_read(root, name, digest) for name, digest in INTEGRATIONS.items())
+    old_cases = original["cases"]
+    new_cases = expansion["results"]
+    benchmark = plan["benchmark"]
+    return {
+        "matrices": [
+            {"operation": "07B", "title": "Original live development matrix",
+             "matches": sum(row["expected"] == row["decision"] for row in old_cases), "cases": len(old_cases)},
+            {"operation": "07C", "title": "Stabilized live development matrix",
+             "matches": stabilized["after"]["exact"], "cases": stabilized["after"]["case_count"]},
+            {"operation": "08", "title": "Expanded corpus integration sample",
+             "matches": sum(row["expected"] == row["decision"] for row in new_cases), "cases": len(new_cases)},
+        ],
+        "benchmark": {"cases": benchmark["cases"], "partitions": benchmark["partitions"],
+                      "intent_families": benchmark["intent_families"], "executed": benchmark["executed"],
+                      "independent_review": benchmark["independent_review"]},
+        "provenance": [{"source": Path(name).name, "sha256": digest} for name, digest in INTEGRATIONS.items()],
+    }
+
+
 @router.get("/research-summary")
 def research_summary(principal: Authenticated):
     if principal.role not in ROLES:
         raise HTTPException(status_code=403, detail="Research access is restricted.")
     root = Path(os.getenv("GOVERNED_RAG_RESEARCH_DIR", str(BASE_DIR.parent / "Research_Evidence")))
     try:
-        return research_projection(root)
+        frozen = research_projection(root)
     except (OSError, ValueError, KeyError, TypeError, StopIteration):
         raise HTTPException(status_code=503, detail="Verified research results are unavailable.") from None
+    if enterprise_active():
+        try:
+            frozen["integration"] = integration_projection(root)
+        except (OSError, ValueError, KeyError, TypeError):
+            frozen["integration"] = None
+    return frozen
