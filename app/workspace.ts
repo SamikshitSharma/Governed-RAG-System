@@ -3,6 +3,10 @@ export type System = {
   corpus: string;
   configured_inference: string;
   provider_status?: string;
+  catalog?: boolean;
+  catalog_generation?: number;
+  mutation_audit_access?: boolean;
+  hosted_research?: boolean;
   research_access: boolean;
   admin: boolean;
 };

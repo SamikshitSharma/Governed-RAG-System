@@ -52,6 +52,14 @@ def require_principal(request: Request) -> Principal:
     if scheme.lower() != "bearer" or not TOKEN_PATTERN.fullmatch(token):
         raise _unauthenticated()
 
+    from enterprise.catalog import Catalog, active
+    if active():
+        digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+        actor = Catalog().authenticate(digest)
+        if actor is None:
+            raise _unauthenticated()
+        return actor
+
     registry = os.getenv("GOVERNED_RAG_IDENTITY_FILE")
     if not registry:
         raise _unauthenticated()

@@ -40,7 +40,7 @@ async function boundedBody(request: Request, limit: number): Promise<ArrayBuffer
 export async function proxyBackend(request: Request, path: string, bodyLimit = 32 * 1024) {
   try {
     const headers = new Headers();
-    for (const name of ["authorization", "content-type", "accept"]) {
+    for (const name of ["authorization", "content-type", "accept", "x-synthetic-research"]) {
       const value = request.headers.get(name);
       if (value) headers.set(name, value);
     }

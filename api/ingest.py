@@ -16,7 +16,7 @@ from ingest import ingest_document_file
 from vector_store import VectorStore
 
 def require_mutable_profile() -> None:
-    if os.environ.get("OP07_MODE") == "semantic":
+    if os.environ.get("OP07_MODE") == "semantic" or os.getenv("GOVERNED_RAG_PROFILE") == "operation08":
         raise HTTPException(status_code=403, detail="The development corpus is immutable.")
 
 

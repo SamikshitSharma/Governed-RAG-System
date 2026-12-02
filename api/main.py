@@ -18,6 +18,8 @@ from sse_starlette.sse import EventSourceResponse
 from starlette.concurrency import run_in_threadpool
 
 from api import ingest, research
+from enterprise import api as enterprise_api
+from enterprise.catalog import Catalog, active as enterprise_active
 from answer_generator import AnswerGenerator
 from modern_rag import runtime as modern
 from api.auth import Authenticated, Principal
@@ -49,6 +51,9 @@ def _log_json(payload: dict[str, object]) -> None:
 def _initialize_vector_store() -> None:
     if EMBEDDING_BACKEND != "local":
         raise RuntimeError("Use Operation 07 semantic mode for metered provider embeddings.")
+    if enterprise_active():
+        Catalog().initialize()
+        return
     if modern.active():
         modern.index()
         if modern.provider_enabled():
@@ -197,6 +202,7 @@ app = FastAPI(
 
 app.include_router(ingest.router)
 app.include_router(research.router)
+app.include_router(enterprise_api.router)
 
 
 class QueryRequest(BaseModel):
@@ -364,7 +370,10 @@ async def _stream_query_events(
 @app.post("/query")
 async def query_endpoint(
     payload: QueryRequest, request: Request, principal: Authenticated
-) -> EventSourceResponse:
+):
+    if enterprise_active():
+        await _wait_for_vector_store_ready()
+        return await enterprise_api.guarded_query(request, principal, payload, _withheld_payload)
     return EventSourceResponse(
         _stream_query_events(request, payload, principal),
         ping=15,
@@ -388,6 +397,9 @@ async def session_endpoint(principal: Authenticated) -> dict[str, str]:
 @app.get("/system")
 async def system_endpoint(principal: Authenticated) -> dict:
     await _wait_for_vector_store_ready()
+    if enterprise_active():
+        from enterprise.runtime import system as enterprise_system
+        return enterprise_system(principal)
     if modern.active():
         return {**modern.system(), "research_access": principal.role in research.ROLES}
     store = VectorStore()
@@ -418,6 +430,9 @@ def _authorized_inventory(role: str) -> tuple[list[str], int]:
 @app.get("/documents", response_model=DocumentsResponse)
 async def documents_endpoint(principal: Authenticated) -> DocumentsResponse:
     await _wait_for_vector_store_ready()
+    if enterprise_active():
+        inventory = await run_in_threadpool(Catalog().inventory, principal)
+        return DocumentsResponse(documents=[row["filename"] for row in inventory])
     names, _ = await run_in_threadpool(_authorized_inventory, principal.role)
     return DocumentsResponse(documents=names)
 
@@ -425,5 +440,8 @@ async def documents_endpoint(principal: Authenticated) -> DocumentsResponse:
 @app.get("/vector-stats", response_model=VectorStatsResponse)
 async def vector_stats_endpoint(principal: Authenticated) -> VectorStatsResponse:
     await _wait_for_vector_store_ready()
+    if enterprise_active():
+        inventory = await run_in_threadpool(Catalog().inventory, principal)
+        return VectorStatsResponse(total_chunks=sum(row["chunk_count"] for row in inventory), backend="sqlite-catalog")
     _, count = await run_in_threadpool(_authorized_inventory, principal.role)
     return VectorStatsResponse(backend="chromadb", total_chunks=count)

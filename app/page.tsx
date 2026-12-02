@@ -4,6 +4,7 @@ import { ArrowRight, BookOpen, CircleHelp, Database, FlaskConical, LogOut, Panel
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import Inspector from "./inspector";
+import CatalogPanel from "./catalog-panel";
 import ResearchPanel from "./research-panel";
 import { decisionReasons, inference, label, readQuery } from "./workspace";
 import type { QueryResult, Research, System } from "./workspace";
@@ -93,6 +94,7 @@ function SignedIn({ session, health, signOut }: { session: Session; health: Heal
   const [system, setSystem] = useState<System | null>(null);
   const [systemFailed, setSystemFailed] = useState(false);
   const [question, setQuestion] = useState("");
+  const [syntheticConfirmed, setSyntheticConfirmed] = useState(false);
   const [result, setResult] = useState<QueryResult | null>(null);
   const [progress, setProgress] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
@@ -173,7 +175,7 @@ function SignedIn({ session, health, signOut }: { session: Session; health: Heal
     if (!asked || pending || !active || active.signal.aborted) return;
     setPending(true); setError(""); setResult(null); setProgress({});
     try {
-      const response = await send("/api/query", { method: "POST", headers: {"Content-Type": "application/json", Accept: "text/event-stream"}, body: JSON.stringify({question: asked}) });
+      const response = await send("/api/query", { method: "POST", headers: {"Content-Type": "application/json", Accept: "text/event-stream", ...(syntheticConfirmed ? {"X-Synthetic-Research": "confirmed"} : {})}, body: JSON.stringify({question: asked}) });
       if (!response.ok) throw new Error(response.status >= 500 ? "The query service is unavailable." : "The query was rejected.");
       const verified = await readQuery(response, lifecycle => {
         if (!active.signal.aborted) setProgress(lifecycle);
@@ -201,7 +203,10 @@ function SignedIn({ session, health, signOut }: { session: Session; health: Heal
         <span>{system ? inference(system.configured_inference) : "Inference unavailable"}</span>
         {system?.provider_status && <span>Provider {system.provider_status === "configured" ? "configured" : "unavailable"}</span>}
       </div>
-      <div className="side-identity"><small>AUTHENTICATED ROLE</small><strong>{label(session.role)}</strong><button onClick={() => {controller.current?.abort(); signOut();}}><LogOut size={16}/> Sign out</button></div>
+      <div className="side-identity"><small>AUTHENTICATED ROLE</small><strong>{label(session.role)}</strong><button onClick={() => {
+          if (system?.catalog) void fetch("/api/session-revoke", {method:"POST", headers:{Authorization:"Bearer " + session.token}, keepalive:true}).catch(() => undefined);
+          controller.current?.abort(); signOut();
+        }}><LogOut size={16}/> Sign out</button></div>
     </aside>
     <main id="main-content" className="content">
       {view === "assistant" && <div className="stack">
@@ -212,6 +217,8 @@ function SignedIn({ session, health, signOut }: { session: Session; health: Heal
           <form onSubmit={query}>
             <label htmlFor="question">Your question</label>
             <textarea id="question" rows={3} maxLength={4000} value={question} onChange={event => setQuestion(event.target.value)} placeholder="What would you like to find out?" required/>
+            {system?.hosted_research && <label className="checkbox"><input type="checkbox" checked={syntheticConfirmed}
+              onChange={event => setSyntheticConfirmed(event.target.checked)}/> I confirm this question is synthetic and may be sent to model providers</label>}
             <div className="form-footer"><small>Only verified answers are released.</small><button className="primary" disabled={pending || !question.trim()}>{pending ? "Checking evidence…" : "Run governed query"}<ArrowRight size={17}/></button></div>
           </form>
         </section>
@@ -254,7 +261,9 @@ function SignedIn({ session, health, signOut }: { session: Session; health: Heal
           <div className="section-title"><h3>Authorized documents {documents && <span className="pill">{documents.length}</span>}</h3><button className="text-button" onClick={() => setRefresh(value => value + 1)}>Refresh inventory</button></div>
           {inventoryError ? <p role="alert">{inventoryError}</p> : !documents ? <p role="status">Loading authorized documents…</p> : documents.length ? <ul className="inventory">{documents.map(name => <li key={name}>{name}</li>)}</ul> : <p>No documents are available to this role.</p>}
         </section>
-        {system?.admin && <AdminTools send={send} refresh={() => setRefresh(value => value + 1)}/>}
+        {system?.catalog
+          ? <CatalogPanel send={send} admin={system.admin} auditor={Boolean(system.mutation_audit_access)} refresh={() => setRefresh(value => value + 1)}/>
+          : system?.admin && <AdminTools send={send} refresh={() => setRefresh(value => value + 1)}/>}
       </div>}
     </main>
   </div>;
