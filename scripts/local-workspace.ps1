@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Hosted) { throw 'Hosted inference is retired for this launcher. Use local mode or an explicitly approved, metered research profile.' }
 $repository = Split-Path -Parent $PSScriptRoot
 $parent = Split-Path -Parent $repository
 $runtime = Join-Path $parent '.operation-05-runtime'
@@ -64,6 +65,8 @@ $env:NEXT_TELEMETRY_DISABLED = '1'
 $env:NPM_CONFIG_CACHE = Join-Path $runtime 'npm-cache'
 $env:PYTHON_DOTENV_DISABLED = '1'
 $env:EMBEDDING_BACKEND = 'local'
+$env:GOVERNED_RAG_PROFILE = if ($Profile -eq 'Demo') { 'synthetic-demo' } else { 'original' }
+Remove-Item Env:OP07_MODE,Env:OP07_APPROVED,Env:OP08_APPROVED -ErrorAction SilentlyContinue
 $env:ANONYMIZED_TELEMETRY = 'False'
 Remove-Item Env:OPENAI_API_KEY,Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue
 if ($Action -eq 'Renew') { New-Credentials; return }
@@ -78,12 +81,6 @@ if (Get-Listener $ports[1]) { throw 'Frontend port is already in use.' }
 if (-not (Test-Path -LiteralPath '.next\standalone\server.js')) { throw 'Run the Build action first.' }
 
 $env:GOVERNED_RAG_INFERENCE = 'local'
-if ($Hosted) {
-    if ($Profile -ne 'Demo' -or $env:GOVERNED_RAG_HOSTED_APPROVED -ne '1') { throw 'Hosted mode requires approved synthetic demo configuration.' }
-    $env:GOVERNED_RAG_INFERENCE = 'openai'
-    & $py -c "from hosted_generation import HostedSettings; raise SystemExit(0 if HostedSettings.from_environment() else 1)"
-    if ($LASTEXITCODE) { throw 'The approved hosted configuration is incomplete.' }
-}
 if (-not (Test-Path -LiteralPath $credentialPointer)) { New-Credentials }
 $credentialDirectory = (Get-Content -LiteralPath $credentialPointer -Raw).Trim()
 $env:GOVERNED_RAG_IDENTITY_FILE = Join-Path $credentialDirectory 'identities.json'
@@ -93,7 +90,7 @@ $env:GOVERNED_RAG_LOG_DIR = Join-Path $profileDir 'audit'
 $env:GOVERNED_RAG_RESEARCH_DIR = Join-Path $parent 'Research_Evidence'
 $env:CHROMA_PATH = Join-Path $repository 'vector_db'
 if ($Profile -eq 'Demo') {
-    $env:CHROMA_PATH = Join-Path $profileDir 'vector-store'
+    $env:CHROMA_PATH = Join-Path $profileDir 'synthetic-demo-v1'
     $inventory = Join-Path $env:CHROMA_PATH 'synthetic-inventory.json'
     if (-not (Test-Path -LiteralPath $inventory)) {
         & $py -c "from experiments.corpus import DATA,read,build_index; import os; from pathlib import Path; build_index(Path(os.environ['CHROMA_PATH']),read(DATA/'corpus-v1.json'))"

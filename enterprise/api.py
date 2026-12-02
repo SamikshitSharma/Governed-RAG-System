@@ -93,9 +93,9 @@ async def mutate_endpoint(request: Request, actor: Authenticated):
     request_id = request.state.request_id
     action = "invalid-request"
     try:
-        await run_in_threadpool(catalog.rate, actor, "mutation", 8, 20)
         if actor.role != "admin":
             raise Rejected(403, "operation-not-permitted")
+        await run_in_threadpool(catalog.rate, actor, "mutation", 8, 20)
         payload = Mutation.model_validate_json(await bounded_body(request))
         action = payload.operation
         source = mutation_source(payload)

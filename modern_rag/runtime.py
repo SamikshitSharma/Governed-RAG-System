@@ -93,19 +93,26 @@ def execute(question, subject, role, *, scope="interactive", observe=None):
 
 
 def system():
-    ready = index().ready() and provider_enabled()
+    index_ready = index().ready()
+    configured = provider_enabled()
+    ready = index_ready and configured
     return dict(
+        profile="operation07-semantic",
+        configured_vector_store="sqlite-hybrid",
         vector_store="sqlite-hybrid" if ready else "chromadb",
+        learned_index=EMBED if index_ready else None,
+        local_fallback="signed-token-hash-v1",
         corpus=index().manifest["corpus_version"],
         configured_inference=GENERATE if ready else "local-extractive",
         verification_backend=VERIFY if ready else "local-exact",
         embedding_model=EMBED if ready else "signed-token-hash-v1",
-        provider_status="configured" if ready else "disabled-or-index-unavailable",
+        provider_status="configured" if configured else "disabled",
         admin=False,
     )
 
 
 def inventory(role):
-    # Canonical synthetic snapshot, shared by the immutable semantic and fallback indexes.
+    if not (index().ready() and provider_enabled()):
+        return SyntheticStore(FALLBACK_STORE).authorized_inventory(role)
     names = sorted(c.metadata.source_file for c in index().chunks.values() if index().allowed(c, role))
     return names, len(names)

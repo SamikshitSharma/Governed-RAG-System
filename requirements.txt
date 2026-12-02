@@ -1,12 +1,14 @@
 chromadb
 fastapi
-anthropic
-openai
+anthropic==2.14.0
+openai==3.60.0
+httpx==0.29.0
 pydantic
 pyyaml
 python-dotenv
 rich
 sse-starlette
+starlette
 tqdm
 PyPDF2
 python-docx

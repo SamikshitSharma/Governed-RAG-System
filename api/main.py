@@ -19,6 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 from api import ingest, research
 from enterprise import api as enterprise_api
+from experiments.corpus import DATA as SYNTHETIC_DATA, SyntheticStore, corpus_chunks, demo_active, read, validate_index
 from enterprise.catalog import Catalog, active as enterprise_active
 from answer_generator import AnswerGenerator
 from modern_rag import runtime as modern
@@ -48,6 +49,10 @@ def _log_json(payload: dict[str, object]) -> None:
     print(_json_dumps(payload), file=sys.stdout, flush=True)
 
 
+def _legacy_store() -> VectorStore:
+    return SyntheticStore() if demo_active() else VectorStore()
+
+
 def _initialize_vector_store() -> None:
     if EMBEDDING_BACKEND != "local":
         raise RuntimeError("Use Operation 07 semantic mode for metered provider embeddings.")
@@ -62,7 +67,10 @@ def _initialize_vector_store() -> None:
         if not (modern.FALLBACK_STORE / "synthetic-inventory.json").is_file():
             raise RuntimeError("Prepare the isolated Operation 07 fallback index before startup.")
         return
-    vector_store = VectorStore()
+    vector_store = _legacy_store()
+    if demo_active():
+        validate_index(vector_store, corpus_chunks(read(SYNTHETIC_DATA / "corpus-v1.json")))
+        return
     authority_counts = vector_store.get_authority_counts()
     raw_documents = [path for path in RAW_DOCUMENTS_DIR.iterdir() if path.is_file()]
     has_public_corpus = any(
@@ -153,6 +161,11 @@ def _public_governance(response: RAGResponse) -> dict:
     return {key: value for key, value in response.pipeline_stages["release"].items() if key not in {"provider_usage", "provider_calls"}}
 
 
+def _risk(response: RAGResponse) -> str | None:
+    level = response.governance_decision.risk_level
+    return level.value if level is not None else None
+
+
 def _withheld_payload(response: RAGResponse) -> dict[str, object]:
     return {
         "type": "flag" if response.final_decision == DecisionType.FLAG else "refusal",
@@ -161,7 +174,7 @@ def _withheld_payload(response: RAGResponse) -> dict[str, object]:
         "reason_code": response.reason_code,
         "reason": response.response_text,
         "governance": _public_governance(response),
-        "risk": response.governance_decision.risk_level.value,
+        "risk": _risk(response),
         "trust_score": response.trust_score,
         "faithfulness_score": response.faithfulness_score,
         "refusal_reason": response.reason_code,
@@ -287,6 +300,7 @@ async def _stream_query_events(
             response = await run_in_threadpool(
                 run_query, payload.question, principal.subject, principal.role,
                 generator=AnswerGenerator(governed=True),
+                store=_legacy_store() if demo_active() else None,
             )
     except Exception as exc:
         _log_json(
@@ -316,7 +330,7 @@ async def _stream_query_events(
             "request_id": request_id,
             "query_id": response.query_id,
             "final_decision": response.final_decision.value,
-            "risk": response.governance_decision.risk_level.value,
+            "risk": _risk(response),
             "latency_ms": round(response.total_latency_ms, 2),
         }
     )
@@ -356,7 +370,7 @@ async def _stream_query_events(
                 "decision": response.final_decision.value,
                 "reason_code": response.reason_code,
                 "governance": _public_governance(response),
-                "risk": response.governance_decision.risk_level.value,
+                "risk": _risk(response),
                 "sources": [_format_source_label(source) for source in response.source_traces],
                 "trust_score": response.trust_score,
                 "faithfulness_score": response.faithfulness_score,
@@ -394,15 +408,13 @@ async def session_endpoint(principal: Authenticated) -> dict[str, str]:
     return {"role": principal.role}
 
 
-@app.get("/system")
-async def system_endpoint(principal: Authenticated) -> dict:
-    await _wait_for_vector_store_ready()
+def _system(principal: Principal) -> dict:
     if enterprise_active():
         from enterprise.runtime import system as enterprise_system
         return enterprise_system(principal)
     if modern.active():
         return {**modern.system(), "research_access": principal.role in research.ROLES}
-    store = VectorStore()
+    store = _legacy_store()
     corpus = store.persist_directory / "synthetic-inventory.json"
     version = "original-synthetic" if store.persist_directory.resolve() == BASE_DIR / "vector_db" else "unknown"
     if corpus.is_file():
@@ -413,18 +425,31 @@ async def system_endpoint(principal: Authenticated) -> dict:
         except (OSError, ValueError, KeyError):
             version = "unknown"
     return {
+        "profile": "synthetic-demo" if demo_active() else "original",
+        "configured_vector_store": store.backend,
         "vector_store": store.backend,
+        "learned_index": None,
+        "local_fallback": "signed-token-hash-v1",
+        "embedding_model": "signed-token-hash-v1",
+        "provider_status": "disabled",
+        "verification_backend": "local-exact",
         "corpus": version,
         "configured_inference": "local-extractive",
         "research_access": principal.role in research.ROLES,
-        "admin": principal.role == "admin",
+        "admin": principal.role == "admin" and not demo_active(),
     }
+
+
+@app.get("/system")
+async def system_endpoint(principal: Authenticated) -> dict:
+    await _wait_for_vector_store_ready()
+    return await run_in_threadpool(_system, principal)
 
 
 def _authorized_inventory(role: str) -> tuple[list[str], int]:
     if modern.active():
         return modern.inventory(role)
-    return VectorStore().authorized_inventory(role)
+    return _legacy_store().authorized_inventory(role)
 
 
 @app.get("/documents", response_model=DocumentsResponse)
@@ -442,6 +467,8 @@ async def vector_stats_endpoint(principal: Authenticated) -> VectorStatsResponse
     await _wait_for_vector_store_ready()
     if enterprise_active():
         inventory = await run_in_threadpool(Catalog().inventory, principal)
-        return VectorStatsResponse(total_chunks=sum(row["chunk_count"] for row in inventory), backend="sqlite-catalog")
-    _, count = await run_in_threadpool(_authorized_inventory, principal.role)
-    return VectorStatsResponse(backend="chromadb", total_chunks=count)
+        count = sum(row["chunk_count"] for row in inventory)
+    else:
+        _, count = await run_in_threadpool(_authorized_inventory, principal.role)
+    system = await run_in_threadpool(_system, principal)
+    return VectorStatsResponse(backend=system["vector_store"], total_chunks=count)

@@ -160,11 +160,11 @@ class RetrievalResult(DataModel):
 @dataclass
 class GovernanceDecision(DataModel):
     decision: DecisionType
-    confidence_score: float
-    risk_level: RiskLevel
-    risk_score: float
-    meets_similarity_threshold: bool
-    meets_confidence_threshold: bool
+    confidence_score: float | None
+    risk_level: RiskLevel | None
+    risk_score: float | None
+    meets_similarity_threshold: bool | None
+    meets_confidence_threshold: bool | None
     has_sufficient_documents: bool
     has_access_permission: bool
     refusal_reason: Optional[RefusalReason] = None

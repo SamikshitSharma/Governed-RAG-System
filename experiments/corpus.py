@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections import Counter
 from datetime import date
@@ -30,6 +31,10 @@ def digest(data: bytes) -> str:
 
 def write(path: Path, obj: object) -> None:
     path.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def demo_active() -> bool:
+    return os.getenv("GOVERNED_RAG_PROFILE") == "synthetic-demo"
 
 
 class SyntheticStore(VectorStore):
@@ -101,24 +106,28 @@ def validate_labels(benchmark: dict, chunks: list[DocumentChunk]) -> None:
                 raise ValueError(f"Restricted fact lacks a restricted source for {key}")
 
 
-def build_index(directory: Path, corpus: dict) -> tuple[SyntheticStore, list[DocumentChunk], dict]:
-    directory.mkdir(parents=True, exist_ok=False)
-    chunks = corpus_chunks(corpus)
-    store = SyntheticStore(directory)
-    vectors = store.embedder.generate_embeddings_batch([chunk.text for chunk in chunks])
-    store.add_documents(chunks, vectors)
+def validate_index(store: SyntheticStore, chunks: list[DocumentChunk]) -> None:
     persisted = store.collection.get(include=["documents", "metadatas"])
     by_id = dict(zip(persisted["ids"], zip(persisted["documents"], persisted["metadatas"]), strict=True))
     if len(by_id) != len(chunks) or any(
         by_id.get(chunk.chunk_id) != (chunk.text, store._serialize_metadata(chunk.metadata)) for chunk in chunks
     ):
         raise RuntimeError("Indexed corpus differs from the validated synthetic records.")
+
+
+def build_index(directory: Path, corpus: dict) -> tuple[SyntheticStore, list[DocumentChunk], dict]:
+    directory.mkdir(parents=True, exist_ok=False)
+    chunks = corpus_chunks(corpus)
+    store = SyntheticStore(directory)
+    vectors = store.embedder.generate_embeddings_batch([chunk.text for chunk in chunks])
+    store.add_documents(chunks, vectors)
+    validate_index(store, chunks)
     inventory = [
         {"id": chunk.metadata.doc_id, "chunk_id": chunk.chunk_id, "access": chunk.metadata.authority,
          "content_sha256": digest(chunk.text.encode()), "metadata_validated": True}
         for chunk in chunks
     ]
-    report = {"version": corpus["version"], "documents": len(chunks), "indexed_chunks": len(by_id),
+    report = {"version": corpus["version"], "documents": len(chunks), "indexed_chunks": len(chunks),
               "ingestion_failed_documents": 0, "metadata_validated_count": len(chunks),
               "authority_distribution": dict(sorted(Counter(row["access"] for row in inventory).items())),
               "inventory": inventory}

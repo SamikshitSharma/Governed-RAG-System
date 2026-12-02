@@ -52,7 +52,11 @@ def system(actor):
     with Catalog().transaction() as db:
         state = db.execute("SELECT corpus,generation,dense_model FROM catalog_state WHERE id=1").fetchone()
     hosted = enabled() and actor.research and state["dense_model"] == EMBED
-    return {"vector_store": "sqlite-catalog", "corpus": state["corpus"], "catalog_generation": state["generation"],
+    return {"profile": "operation08", "configured_vector_store": "sqlite-catalog",
+            "vector_store": "sqlite-catalog", "corpus": state["corpus"], "catalog_generation": state["generation"],
+            "learned_index": state["dense_model"], "local_fallback": LOCAL_MODEL,
+            "provider_status": "configured" if hosted else "disabled",
+            "embedding_model": EMBED if hosted else LOCAL_MODEL,
             "configured_inference": GENERATE if hosted else "local-extractive",
             "verification_backend": VERIFY if hosted else "local-exact",
             "admin": actor.role == "admin", "mutation_audit_access": actor.role in {"admin","auditor"},

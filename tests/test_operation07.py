@@ -98,6 +98,9 @@ class Operation07Tests(unittest.TestCase):
         index = self.index([chunk("p", "public", "Handover period: 3 days")])
         result, _ = self.execute(index, [assessment(["p:1"], judgment="uncertain")])
         self.assertEqual(result.final_decision.value, "flag")
+        self.assertIsNone(result.governance_decision.risk_level)
+        self.assertEqual(result.pipeline_stages["release"]["risk_basis"], "unscored-hybrid")
+        self.assertEqual(result.retrieval_result.retrieved_count, 1)
 
     def test_deadline_discards_late_response_and_holds_reservation(self):
         ledger = Ledger(self.folder / "ledger.sqlite", {"openai": (2, 50_000_000)})

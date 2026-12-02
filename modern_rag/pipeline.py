@@ -9,9 +9,8 @@ from typing import Literal
 
 from audit_logger import AuditLogger
 from claim_verification import _contradicts
-from decision_gate import GovernanceLayer
 from evidence_governance import LocalEvidenceAssessor, _precedence, _source, field, normalize, plain_line, scalar
-from models import DecisionType, GeneratedAnswer, RAGResponse, RetrievalResult, RetrievedDocument
+from models import DecisionType, GeneratedAnswer, GovernanceDecision, RAGResponse, RetrievalResult, RetrievedDocument
 from modern_rag.providers import Contract, GENERATE, VERIFY, Unavailable
 from query import _source_traces
 
@@ -204,6 +203,7 @@ def run(question, subject, role, index, provider, fallback, *, as_of=None, audit
     stages = dict(identity="passed", authorization="passed", retrieval="skipped", assessment="skipped",
                   conflict="skipped", generation="skipped", verification="skipped", release="failed")
     traces = []
+    candidates, chunks = 0, []
     reason = "insufficient_evidence"
     answer, generator, verifier = None, None, None
     repairs = 0
@@ -215,6 +215,7 @@ def run(question, subject, role, index, provider, fallback, *, as_of=None, audit
         stages["retrieval"] = "passed"
         if observe:
             observe(result)
+        candidates = len(set(result.get("dense", ())) | set(result.get("lexical", ())))
         chunks = [index.chunks[key] for key in result["context"]]
         if any(not index.allowed(chunk, role) for chunk in chunks):
             stages["authorization"] = "failed"
@@ -298,7 +299,11 @@ def run(question, subject, role, index, provider, fallback, *, as_of=None, audit
         reason, stages["release"] = "verification_uncertain", "failed"
     decision = (DecisionType.ANSWER if answer else DecisionType.FLAG if reason in
                 {"material_conflict", "assessment_uncertain", "verification_uncertain"} else DecisionType.REFUSE)
-    empty = RetrievalResult(question, role, [], 0, 0, 0, 0, 0, 0, 0, timings.get("retrieval", 0))
+    # Hybrid rank and evidence assessment do not share the legacy hash similarity thresholds.
+    retrieval = RetrievalResult(question, role, [], candidates, candidates, len(chunks), 0, 0, 0, 0,
+                                timings.get("retrieval", 0))
+    assessment = GovernanceDecision(decision, None, None, None, None, None,
+                                    assessment_status == "sufficient", stages["authorization"] == "passed")
     timings["total"] = round((perf_counter() - started) * 1000, 2)
     governance = dict(lifecycle=stages, evidence_status=assessment_status, conflict_status=conflict_status,
                       verification_status=("verified" if answer else "uncertain" if reason == "verification_uncertain"
@@ -306,9 +311,10 @@ def run(question, subject, role, index, provider, fallback, *, as_of=None, audit
                       inference_backend=generator, verification_backend=verifier,
                       embedding_model=index.manifest["model"], embedding_dimensions=index.manifest["dimensions"],
                       prompt_version=PROMPT_VERSION, configuration_version=CONFIGURATION,
+                      risk_basis="unscored-hybrid",
                       repair_attempts=repairs, fallback_reason=None, timings_ms=timings,
                       provider_usage=list(provider.usage), provider_calls=list(getattr(provider, "calls", [])))
-    response = RAGResponse(question, subject, role, empty, GovernanceLayer().make_decision(empty, role),
+    response = RAGResponse(question, subject, role, retrieval, assessment,
                            decision, answer.answer_text if answer else "An answer could not safely be released.",
                            generated_answer=answer, source_traces=traces, total_latency_ms=timings["total"],
                            pipeline_stages={"release": governance}, release_reason=reason)
