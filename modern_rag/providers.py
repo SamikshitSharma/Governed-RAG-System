@@ -202,10 +202,10 @@ class Provider:
                 return (result.output_text, getattr(usage, "input_tokens", None),
                         getattr(usage, "output_tokens", None),
                         result.model == model_id and result.status == "completed")
-            from anthropic import Anthropic
+            from anthropic import Anthropic, DefaultHttpxClient
 
             with Anthropic(api_key=key, base_url="https://api.anthropic.com", max_retries=0, timeout=12,
-                           http_client=httpx.Client(trust_env=False, timeout=12)) as client:
+                           http_client=DefaultHttpxClient(trust_env=False, timeout=12)) as client:
                 result = client.messages.create(
                     model=model_id, system=instruction, messages=[{"role": "user", "content": prompt}],
                     max_tokens=MAX_OUTPUT, thinking={"type": "disabled"},

@@ -281,15 +281,29 @@ class Operation07Tests(unittest.TestCase):
             self.assertEqual(len(adapter.embed(["synthetic"], "query_embedding")[0]), 1536)
         a.__enter__.return_value.embeddings.create.assert_called_once_with(
             model=EMBED, input=["synthetic"], dimensions=1536, encoding_format="float")
-        b = unittest.mock.MagicMock()
-        b.__enter__.return_value.messages.create.return_value = SimpleNamespace(
-            model=VERIFY, stop_reason="end_turn", usage=SimpleNamespace(input_tokens=8, output_tokens=2),
-            content=[SimpleNamespace(type="text", text=json.dumps(review("supported")))])
-        with patch("anthropic.Anthropic", return_value=b):
+        import httpx2
+        from anthropic import DefaultHttpxClient
+
+        requests = []
+
+        def handle(request):
+            self.assertEqual(request.url.path, "/v1/messages")
+            self.assertEqual(request.url.host, "api.anthropic.com")
+            requests.append(json.loads(request.content))
+            return httpx2.Response(200, json={
+                "id": "fixture", "type": "message", "role": "assistant", "model": VERIFY,
+                "stop_reason": "end_turn", "stop_sequence": None,
+                "usage": {"input_tokens": 8, "output_tokens": 2},
+                "content": [{"type": "text", "text": json.dumps(review("supported"))}],
+            })
+
+        transport = httpx2.MockTransport(handle)
+        with patch("anthropic.DefaultHttpxClient",
+                   side_effect=lambda **kwargs: DefaultHttpxClient(transport=transport, **kwargs)):
             self.assertTrue(adapter.structured(VERIFY, "verification", "test", {}, Review).complete)
         self.assertEqual(len(adapter.usage), 2)
-        self.assertEqual(b.__enter__.return_value.messages.create.call_args.kwargs["output_config"]["format"]["type"],
-                         "json_schema")
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["output_config"]["format"]["type"], "json_schema")
 
     def test_timeout_reserves_usage_and_never_stores_request(self):
         ledger = Ledger(self.folder / "ledger.sqlite", {"openai": (1, 50_000_000)})
