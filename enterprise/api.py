@@ -91,10 +91,15 @@ def inventory(actor: Authenticated):
 async def mutate_endpoint(request: Request, actor: Authenticated):
     catalog = profile()
     request_id = request.state.request_id
+    if actor.role != "admin":
+        try:
+            await run_in_threadpool(catalog.audit_denied_mutation, actor, request_id)
+        except sqlite3.Error:
+            # Auditing is best effort here. A locked or unavailable catalog still denies the request.
+            pass
+        raise HTTPException(403, "operation-not-permitted")
     action = "invalid-request"
     try:
-        if actor.role != "admin":
-            raise Rejected(403, "operation-not-permitted")
         await run_in_threadpool(catalog.rate, actor, "mutation", 8, 20)
         payload = Mutation.model_validate_json(await bounded_body(request))
         action = payload.operation

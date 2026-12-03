@@ -24,8 +24,7 @@ const operationLabels = {create:"Upload document", replace:"Replace document", r
 const statusMessages: Record<string, string> = {
   "duplicate-active-filename": "A document with this filename is already active. Open that document to replace it.",
   "filename-or-identifier-conflict": "The server rejected a duplicate filename or identifier.",
-  "version-conflict": "The active version changed. The inventory is being refreshed. Review the new version before trying again.",
-  "catalog-capacity-limit": "The catalog has reached its active chunk limit.",
+  "active-catalog-capacity": "This change exceeds the active catalog’s chunk limit. Use fewer paragraphs or free capacity before retrying. Your form is still open.",
   "invalid-filename": "Use a simple .txt filename with letters, numbers, spaces, underscores, periods or hyphens.",
 };
 const timestamp = (value: number) => new Date(value * 1000).toLocaleString();
@@ -82,7 +81,7 @@ function DocumentDetails({ record, send, history }: {record: DocumentRecord; sen
 }
 
 function MutationDialog({ edit, send, close, complete, conflict }: {
-  edit: Edit; send: Send; close: () => void; complete: (state: string) => void; conflict: () => void;
+  edit: Edit; send: Send; close: () => void; complete: (state: string) => void; conflict: (message: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
@@ -133,14 +132,18 @@ function MutationDialog({ edit, send, close, complete, conflict }: {
     } catch (failure) {
       if (ctrl.signal.aborted) return;
       if (failure instanceof RequestError) {
-        if ((failure.status === 409 || failure.status === 404) && record) {
+        const stale = failure.status === 409 && failure.message === "version-precondition-failed";
+        const unavailable = failure.status === 404 && failure.message === "document-not-found";
+        if (record && (stale || unavailable)) {
           dialog.current?.close();
-          conflict();
+          conflict(stale
+            ? "The document changed. Review the refreshed inventory and select the current version before retrying."
+            : "This document is no longer available. The inventory has been refreshed.");
           return;
         }
         setError(statusMessages[failure.message] ?? (failure.status === 429 ? "The operation limit was reached. Wait a minute and try again."
           : failure.status === 403 ? "This account cannot change documents."
-          : failure.status === 409 ? "The filename conflicts with an active document."
+          : failure.status === 409 ? "The catalog rejected a conflicting change. Review the form before retrying."
           : failure.status === 422 ? "The server rejected the filename, classification or document contents. Check the TXT requirements and dates."
           : "The catalog could not complete the request. Refresh the inventory before retrying."));
       } else setError(failure instanceof Error ? failure.message : "The document request failed.");
@@ -268,7 +271,7 @@ export default function CatalogPanel({ send, admin, history, generation, onMutat
     {edit && <MutationDialog edit={edit} send={send} close={() => setEdit(null)}
       complete={state => { setEdit(null); setFeedback(state === "deleted" ? "Document removed from active retrieval." :
         "The new version is active."); refresh(); onMutation(); requestAnimationFrame(() => tableHeading.current?.focus()); }}
-      conflict={() => { setEdit(null); setFeedback("The document changed. Review the refreshed inventory and select the current version before retrying.");
+      conflict={message => { setEdit(null); setFeedback(message);
         refresh(); onMutation(); requestAnimationFrame(() => tableHeading.current?.focus()); }}/>}
   </section>;
 }

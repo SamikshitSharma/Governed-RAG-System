@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS mutations(
     action TEXT NOT NULL, document_id TEXT, version_id TEXT, previous_authority TEXT, resulting_authority TEXT,
     result TEXT NOT NULL, reason TEXT
 );
+CREATE INDEX IF NOT EXISTS mutation_denial_samples ON mutations(seq) WHERE action='mutation-denied';
 CREATE TABLE IF NOT EXISTS rate_windows(
     bucket TEXT NOT NULL, window INTEGER NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY(bucket,window)
 );
@@ -256,6 +257,40 @@ class Catalog:
                 ).fetchone()[0]
                 if count > limit:
                     raise Rejected(429, "request-rate-limit")
+
+    def audit_denied_mutation(self, actor: Principal, request_id: str) -> None:
+        current = int(time.time() // 60)
+        bucket = "mutation-denial"
+        principal = f"{bucket}:{actor.subject}"
+
+        def has_capacity(db):
+            counts = dict(db.execute(
+                "SELECT bucket,requests FROM rate_windows WHERE window=? AND bucket IN (?,?)",
+                (current, bucket, principal),
+            ))
+            return counts.get(bucket, 0) < 12 and counts.get(principal, 0) < 2
+
+        # Once a budget is exhausted, avoid taking the catalog's write lock.
+        with self.transaction() as db:
+            if not has_capacity(db):
+                return
+        with self.transaction(write=True) as db:
+            current = int(time.time() // 60)
+            if not has_capacity(db) or self.identity(db, actor.session_digest) != actor:
+                return
+            db.execute("DELETE FROM rate_windows WHERE window<? AND (bucket=? OR bucket LIKE 'mutation-denial:%')",
+                       (current - 1, bucket))
+            db.executemany(
+                """INSERT INTO rate_windows VALUES(?,?,1) ON CONFLICT(bucket,window)
+                   DO UPDATE SET requests=requests+1""",
+                ((bucket, current), (principal, current)),
+            )
+            self.audit(db, actor.subject, actor.role, request_id, "mutation-denied",
+                       result="rejected", reason="operation-not-permitted")
+            db.execute("""DELETE FROM mutations WHERE action='mutation-denied' AND seq <= (
+                              SELECT seq FROM mutations WHERE action='mutation-denied'
+                              ORDER BY seq DESC LIMIT 1 OFFSET 512
+                          )""")
 
     @staticmethod
     def audit(db, actor, role, request_id, action, doc=None, version=None, prior=None, new=None,
