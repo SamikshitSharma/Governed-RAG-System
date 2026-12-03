@@ -1,6 +1,7 @@
 """Fixed synthetic egress gate, using the existing metered transport ledger."""
 import os
 
+from config import RELEASE_MODE
 from enterprise.catalog import Catalog, Rejected
 from modern_rag.providers import Ledger, Provider, RUNTIME as OP07_RUNTIME, Unavailable
 
@@ -27,7 +28,7 @@ def load_key(provider):
 
 
 def enabled():
-    return os.getenv("OP08_APPROVED") == "1"
+    return not RELEASE_MODE and os.getenv("OP08_APPROVED") == "1"
 
 
 def ledger():

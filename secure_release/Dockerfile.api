@@ -1,0 +1,28 @@
+FROM docker.io/library/python:3.11-trixie@sha256:6d824eb558279f07e66371a0bafe655b39d260f6a44e9472aa74654b6d93ddd8 AS build
+WORKDIR /build
+ADD --checksum=sha256:0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9 https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip /build/sqlite.zip
+RUN python -m zipfile -e sqlite.zip . \
+    && mkdir -p /opt/sqlite/lib \
+    && gcc -O2 -shared -fPIC -DSQLITE_THREADSAFE=1 -DSQLITE_ENABLE_COLUMN_METADATA \
+      -DSQLITE_DEFAULT_WAL_SYNCHRONOUS=2 -Wl,-soname,libsqlite3.so.0 -Wl,-z,relro,-z,now \
+      -o /opt/sqlite/lib/libsqlite3.so.0 sqlite-amalgamation-3540100/sqlite3.c -lm -ldl -pthread
+COPY requirements.lock ./
+RUN python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes \
+      --only-binary=:all: --prefix=/opt/pinned -r requirements.lock
+
+FROM docker.io/library/python:3.11-slim-trixie@sha256:807598ca5fc229ee3c3df79960185d05138befcd43ebc337d0a0ac3d19612285
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LD_LIBRARY_PATH=/opt/sqlite/lib \
+    GOVERNED_RAG_RELEASE=1 GOVERNED_RAG_PROFILE=operation08 EMBEDDING_BACKEND=local
+WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libzstd1=1.5.7+dfsg-1+deb13u1 \
+        login.defs=1:4.17.4-2+deb13u1 passwd=1:4.17.4-2+deb13u1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /opt/sqlite/lib /opt/sqlite/lib
+COPY --from=build /opt/pinned/lib/ /usr/local/lib/
+COPY app/ /app/
+RUN python -m pip check && python -c "from secure_release.server import require_sqlite; require_sqlite()" \
+    && python -m pip uninstall -y pip setuptools
+USER 10001:10001
+HEALTHCHECK --interval=15s --timeout=4s --start-period=30s CMD ["python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/ready', timeout=3).close()"]
+ENTRYPOINT ["python", "-m", "secure_release.server"]

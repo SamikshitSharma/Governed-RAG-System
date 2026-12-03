@@ -6,6 +6,7 @@ from typing import Dict, List
 
 
 BASE_DIR = Path(__file__).resolve().parent
+RELEASE_MODE = os.getenv("GOVERNED_RAG_RELEASE") == "1"
 RAW_DOCUMENTS_DIR = BASE_DIR / "data" / "raw_documents"
 DEFAULT_CHROMA_PATH = "/app/chroma" if BASE_DIR == Path("/app") else "./vector_db"
 CHROMA_PATH = os.getenv("CHROMA_PATH", DEFAULT_CHROMA_PATH)
@@ -189,6 +190,8 @@ Answer:
 
 
 def ensure_directories() -> None:
+    if RELEASE_MODE:
+        return
     RAW_DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
     VECTOR_DB_DIR.mkdir(parents=True, exist_ok=True)
     LOGS_DIR.mkdir(parents=True, exist_ok=True)

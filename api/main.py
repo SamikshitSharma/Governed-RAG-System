@@ -9,7 +9,6 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import AsyncIterator
 
-from dotenv import load_dotenv
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -17,22 +16,24 @@ from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 from starlette.concurrency import run_in_threadpool
 
-from api import ingest, research
+from api import research
 from enterprise import api as enterprise_api
 from experiments.corpus import DATA as SYNTHETIC_DATA, SyntheticStore, corpus_chunks, demo_active, read, validate_index
 from enterprise.catalog import Catalog, active as enterprise_active
 from answer_generator import AnswerGenerator
 from modern_rag import runtime as modern
 from api.auth import Authenticated, Principal
-from config import BASE_DIR, EMBEDDING_BACKEND, RAW_DOCUMENTS_DIR, ensure_directories
-from ingest import ingest_documents as ingest_raw_documents
+from config import BASE_DIR, EMBEDDING_BACKEND, RAW_DOCUMENTS_DIR, RELEASE_MODE, ensure_directories
 from models import DecisionType, RAGResponse
 from query import run_query
 from vector_store import VectorStore
 
 
-load_dotenv()
-ensure_directories()
+if not RELEASE_MODE:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+    ensure_directories()
 
 _vector_store_ready_task: asyncio.Task[None] | None = None
 
@@ -78,6 +79,8 @@ def _initialize_vector_store() -> None:
         for authority in ("public", "employee", "engineering", "management", "executive", "financial", "strategic")
     )
     if raw_documents and not has_public_corpus:
+        from ingest import ingest_documents as ingest_raw_documents
+
         seed_summary = ingest_raw_documents(clear_existing=False)
         _log_json(
             {
@@ -192,7 +195,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             "service": "governed-rag-api",
         }
     )
-    _vector_store_ready_task = asyncio.create_task(run_in_threadpool(_initialize_vector_store))
+    if RELEASE_MODE:
+        await run_in_threadpool(_initialize_vector_store)
+    else:
+        _vector_store_ready_task = asyncio.create_task(run_in_threadpool(_initialize_vector_store))
     try:
         yield
     finally:
@@ -213,7 +219,10 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.include_router(ingest.router)
+if not RELEASE_MODE:
+    from api import ingest
+
+    app.include_router(ingest.router)
 app.include_router(research.router)
 app.include_router(enterprise_api.router)
 

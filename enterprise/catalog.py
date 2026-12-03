@@ -15,12 +15,12 @@ from pathlib import Path
 from uuid import uuid4
 
 from authorization import permits
-from config import BASE_DIR, ROLES_CONFIG, get_roles_for_authority
+from config import BASE_DIR, RELEASE_MODE, ROLES_CONFIG, get_roles_for_authority
 from embeddings import EmbeddingGenerator
 from modern_rag.index import PREPROCESSING, unit
 from modern_rag.providers import DIMENSIONS, EMBED
 
-RUNTIME = BASE_DIR.parent / ".operation-08-runtime"
+RUNTIME = Path("/state") if RELEASE_MODE else BASE_DIR.parent / ".operation-08-runtime"
 DATABASE = RUNTIME / "catalog-v1.sqlite"
 MAX_BYTES = 24 * 1024
 MAX_CHUNKS = 20
@@ -167,13 +167,15 @@ class Catalog:
         self.file = file or DATABASE
 
     def connect(self):
-        db = sqlite3.connect(self.file, timeout=2, isolation_level=None, check_same_thread=False)
+        target = self.file.absolute().as_uri() + "?mode=rw" if RELEASE_MODE else self.file
+        db = sqlite3.connect(target, uri=RELEASE_MODE, timeout=2, isolation_level=None, check_same_thread=False)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         return db
 
     def initialize(self):
-        self.file.parent.mkdir(parents=True, exist_ok=True)
+        if not RELEASE_MODE:
+            self.file.parent.mkdir(parents=True, exist_ok=True)
         db = self.connect()
         try:
             db.execute("PRAGMA journal_mode=WAL")

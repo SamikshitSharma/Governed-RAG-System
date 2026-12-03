@@ -1,0 +1,60 @@
+x-service: &service
+  platform: linux/amd64
+  pull_policy: never
+  init: true
+  read_only: true
+  pids_limit: 96
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+  stop_grace_period: 40s
+  logging:
+    driver: local
+    options:
+      max-size: "5m"
+      max-file: "3"
+
+services:
+  edge:
+    <<: *service
+    image: ${RAG_EDGE_IMAGE:?Set RAG_EDGE_IMAGE to the verified local edge image}
+    ports:
+      - "127.0.0.1:${RAG_UI_PORT:-3010}:8080"
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    mem_limit: 64m
+    cpus: 0.25
+
+  api:
+    <<: *service
+    image: ${RAG_API_IMAGE:?Set RAG_API_IMAGE to the verified local API image}
+    network_mode: service:edge
+    depends_on:
+      edge:
+        condition: service_started
+        restart: true
+    volumes:
+      - type: bind
+        source: ${RAG_STATE_DIR:?Set RAG_STATE_DIR to the mounted release state directory}
+        target: /state
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    mem_limit: 768m
+    cpus: 1.0
+
+  ui:
+    <<: *service
+    image: ${RAG_UI_IMAGE:?Set RAG_UI_IMAGE to the verified local UI image}
+    network_mode: service:edge
+    depends_on:
+      edge:
+        condition: service_started
+        restart: true
+      api:
+        condition: service_healthy
+    tmpfs:
+      - /tmp:mode=1777,size=32m
+    mem_limit: 640m
+    cpus: 0.75

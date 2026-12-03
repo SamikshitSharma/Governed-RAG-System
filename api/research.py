@@ -9,7 +9,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 
 from api.auth import Authenticated
-from config import BASE_DIR
+from config import BASE_DIR, RELEASE_MODE
 from enterprise.catalog import active as enterprise_active
 
 router = APIRouter(tags=["research"])
@@ -100,6 +100,13 @@ def integration_projection(root: Path) -> dict:
 def research_summary(principal: Authenticated):
     if principal.role not in ROLES:
         raise HTTPException(status_code=403, detail="Research access is restricted.")
+    if RELEASE_MODE:
+        from secure_release.state import read_research
+
+        try:
+            return read_research(Path("/state"))
+        except (OSError, ValueError, KeyError, TypeError):
+            raise HTTPException(status_code=503, detail="Verified research results are unavailable.") from None
     root = Path(os.getenv("GOVERNED_RAG_RESEARCH_DIR", str(BASE_DIR.parent / "Research_Evidence")))
     try:
         frozen = research_projection(root)
