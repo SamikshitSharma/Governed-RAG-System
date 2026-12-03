@@ -1,6 +1,7 @@
 """Release remediation checks using disposable catalog state."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from api.main import app
+from enterprise.api import Mutation, mutation_source
 from enterprise.catalog import Catalog, RUNTIME, hash_bytes
 
 
@@ -74,6 +76,16 @@ class ReleaseRemediationTests(unittest.TestCase):
                                            headers={"Authorization": "Bearer " + token})
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json(), {"detail": "operation-not-permitted"})
+
+    def test_catalog_uses_policy_utc_date_for_omitted_effective_date(self):
+        payload = Mutation(operation="create", filename="fixture.txt", title="Synthetic fixture",
+                           authority="public", content_b64=base64.b64encode(b"First paragraph").decode())
+        with patch("enterprise.api.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 3, 23, 45, tzinfo=timezone.utc)
+            self.assertEqual(mutation_source(payload).effective, "2026-12-03")
+            clock.now.assert_called_once_with(timezone.utc)
+        explicit = payload.model_copy(update={"effective": "2026-12-04"})
+        self.assertEqual(mutation_source(explicit).effective, "2026-12-04")
 
     def test_catalog_reports_distinct_capacity_stale_and_missing_reasons(self):
         token, _ = self.mint("admin-test", "admin")

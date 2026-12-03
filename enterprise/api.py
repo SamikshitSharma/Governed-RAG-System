@@ -6,7 +6,7 @@ import base64
 import binascii
 import json
 import sqlite3
-from datetime import date
+from datetime import datetime, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -74,7 +74,7 @@ def mutation_source(payload):
     except (ValueError, binascii.Error):
         raise Rejected(422, "invalid-upload-encoding") from None
     return Source(payload.filename or "", payload.title or "", payload.authority or "",
-                  payload.scope or "operator-synthetic", payload.effective or date.today().isoformat(),
+                  payload.scope or "operator-synthetic", payload.effective or datetime.now(timezone.utc).date().isoformat(),
                   payload.expires, raw)
 
 
