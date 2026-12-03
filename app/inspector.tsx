@@ -1,4 +1,4 @@
-import { Check, Circle, Clock3, Minus, X } from "lucide-react";
+import { Check, ChevronDown, Circle, Clock3, Minus, X } from "lucide-react";
 import type { QueryResult } from "./workspace";
 import { execution, inference, label } from "./workspace";
 
@@ -19,14 +19,25 @@ export default function Inspector({ result, pending, details }: { result: QueryR
       <div className="section-heading"><h2 id="lifecycle-heading">Query lifecycle</h2><span className={"badge " + terminal.decision}>{terminal.decision.toUpperCase()}</span></div>
       <p className="query-caption">{result.question}</p>
       <ol className="timeline">
-        {stages.map(([id, name, time]) => {
+        {stages.map(([id, name, time], index) => {
           const status = id === "assessment" && governance.evidence_status === "uncertain" ? "uncertain" :
             id === "verification" && governance.verification_status === "uncertain" ? "uncertain" :
             governance.lifecycle[id] ?? "unavailable";
           const Icon = status === "passed" ? Check : status === "failed" ? X : status === "skipped" ? Minus : Circle;
           const duration = details && time ? governance.timings_ms[time] : undefined;
-          return <li key={id}><span className={"stage-icon " + status}><Icon size={16}/></span><strong>{name}</strong>
-            <span className="stage-duration">{typeof duration === "number" ? duration.toFixed(1) + " ms" : ""}</span><span className={"badge " + status}>{label(status)}</span>
+          const displayTime = typeof duration === "number" ? duration.toFixed(1) + " ms" : null;
+          const row = <><strong>{name}</strong><span className="stage-duration technical">{displayTime}</span>
+            <span className={"badge " + status}><Icon size={14}/>{label(status)}</span></>;
+          return <li key={id}>
+            <span className="stage-number technical">{String(index + 1).padStart(2,"0")}</span>
+            {details ? <details className="stage-detail">
+              <summary>{row}<ChevronDown size={14} aria-hidden="true"/></summary>
+              <dl>
+                <dt>Stage key</dt><dd><code>{id}</code></dd>
+                <dt>Reported status</dt><dd>{label(governance.lifecycle[id] ?? "unavailable")}</dd>
+                <dt>Measured time</dt><dd className="technical">{displayTime ?? "No stage timing reported"}</dd>
+              </dl>
+            </details> : <div className="stage-detail public-stage">{row}</div>}
           </li>;
         })}
       </ol>

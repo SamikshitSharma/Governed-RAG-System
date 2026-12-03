@@ -243,23 +243,27 @@ export default function CatalogPanel({ send, admin, history, generation, onMutat
         </div>}
       </>}
     </div>
-    {!!visible.length && <div className="table-wrap" tabIndex={0} role="region" aria-label="Authorized document inventory">
-      <table className="catalog-table">
-        <thead><tr><th scope="col">Document</th><th scope="col">Classification</th><th scope="col">Current version</th><th scope="col">Effective</th></tr></thead>
-        <tbody>{visible.map(item => <tr key={item.document_id} className={selection === item.document_id ? "selected" : ""}>
-          <th scope="row"><button className="table-link" aria-expanded={selection === item.document_id} aria-controls="selected-document"
+    {!!visible.length && <div className="archive-index" role="region" aria-label="Authorized document inventory">
+      <div className="archive-columns technical" aria-hidden="true">
+        <span>Document</span><span>Classification</span><span>Current version</span><span>Effective</span>
+      </div>
+      <ul className="archive-list">{visible.map(item => <li key={item.document_id} className={selection === item.document_id ? "selected" : ""}>
+          <div className="archive-title"><FileText size={18} aria-hidden="true"/><div>
+            <button className="table-link" aria-expanded={selection === item.document_id} aria-controls="selected-document"
             onClick={() => {
               if (selection === item.document_id) setSelection("");
               else {
                 setSelection(item.document_id);
                 requestAnimationFrame(() => detailsRegion.current?.focus());
               }
-            }}>{item.title}</button><small>{item.filename}</small></th>
-          <td><span className="badge neutral">{label(item.authority)}</span></td>
-          <td><code title={item.version_id}>{item.version_id.slice(0, 10)}</code></td>
-          <td>{item.effective}</td>
-        </tr>)}</tbody>
-      </table>
+            }}>{item.title}</button><small>{item.filename}</small></div>
+          </div>
+          <dl className="archive-meta">
+            <div><dt>Classification</dt><dd>{label(item.authority)}</dd></div>
+            <div><dt>Current version</dt><dd><code title={item.version_id}>{item.version_id.slice(0, 10)}</code></dd></div>
+            <div><dt>Effective</dt><dd><time className="technical" dateTime={item.effective}>{item.effective}</time></dd></div>
+          </dl>
+        </li>)}</ul>
     </div>}
     {edit && <MutationDialog edit={edit} send={send} close={() => setEdit(null)}
       complete={state => { setEdit(null); setFeedback(state === "deleted" ? "Document removed from active retrieval." :
@@ -283,7 +287,7 @@ export function AuditPanel({ send }: { send: Send }) {
   }, [revision, send]);
 
   const shown = entries?.filter(entry => !result || entry.result === result) ?? [];
-  return <section className="surface">
+  return <section className="surface audit-ledger">
     <div className="section-heading"><div><h2>Mutation records</h2><p className="muted">Up to 100 recent records, newest first.</p></div>
       <button className="secondary" onClick={() => { setEntries(null); setError(""); setRevision(value => value + 1); }}><RotateCw size={16}/> Refresh</button></div>
     <label className="audit-filter">Result<select value={result} onChange={event => setResult(event.target.value)}>
@@ -296,7 +300,8 @@ export function AuditPanel({ send }: { send: Send }) {
     {!!shown.length && <div className="table-wrap" tabIndex={0} role="region" aria-label="Mutation audit records">
       <table><thead><tr><th scope="col">Timestamp</th><th scope="col">Actor</th><th scope="col">Operation</th><th scope="col">Result</th><th scope="col">Record</th></tr></thead>
         <tbody>{shown.map(entry => <tr key={entry.seq}>
-          <td>{timestamp(entry.at)}</td><td><strong>{entry.actor}</strong><small>{label(entry.role)}</small></td>
+          <td><time className="technical" dateTime={new Date(entry.at * 1000).toISOString()}>{timestamp(entry.at)}</time></td>
+          <td><strong>{entry.actor}</strong><small>{label(entry.role)}</small></td>
           <td>{label(entry.action)}</td><td><span className={"badge " + (entry.result === "rejected" ? "refuse" : "neutral")}>{label(entry.result)}</span></td>
           <td><details><summary>Details</summary><dl className="audit-details">
             <dt>Transaction</dt><dd className="hash">{entry.request_id}</dd>

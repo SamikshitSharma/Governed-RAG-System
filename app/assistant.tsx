@@ -1,8 +1,8 @@
 "use client";
 
-import { ArrowRight, BookOpen, CheckCircle2, CircleAlert, Clock3, FileText, Search, ShieldCheck } from "lucide-react";
+import { ArrowRight, CheckCircle2, CircleAlert, Clock3 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, MouseEvent } from "react";
 import { corpusName, decisionReasons, execution, inference, label, readJson, readQuery, RequestError } from "./workspace";
 import type { Citation, QueryResult, Send, System } from "./workspace";
 
@@ -12,34 +12,109 @@ const examples = [
   "What is the visitor escort rule?",
 ];
 
-function Evidence({ citation, number, send, inspect }: { citation: Citation; number: number; send: Send; inspect: boolean }) {
-  const [open, setOpen] = useState(false);
+function SourceNote({ citation, number, send, canInspect, open, toggle }: {
+  citation: Citation; number: number; send: Send; canInspect: boolean; open: boolean; toggle: () => void;
+}) {
   const [excerpt, setExcerpt] = useState<string | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
-    if (!open) { setExcerpt(null); setError(""); return; }
-    const ctrl = new AbortController();
-    send("/api/catalog-citation?chunk_id=" + encodeURIComponent(citation.chunk_id), {signal: ctrl.signal})
+    if (!open || !canInspect) { setExcerpt(null); setError(""); return; }
+    const request = new AbortController();
+    send("/api/catalog-citation?chunk_id=" + encodeURIComponent(citation.chunk_id), {signal: request.signal})
       .then(readJson<{body: string}>)
-      .then(data => { if (!ctrl.signal.aborted) setExcerpt(data.body); })
-      .catch(() => { if (!ctrl.signal.aborted) setError("This excerpt is unavailable. Run the query again to refresh its sources."); });
-    return () => ctrl.abort();
-  }, [open, send, citation.chunk_id]);
+      .then(data => { if (!request.signal.aborted) setExcerpt(data.body); })
+      .catch(failure => {
+        if (request.signal.aborted) return;
+        setError(failure instanceof RequestError && failure.status === 409
+          ? "The catalog changed. Submit the question again to see current evidence."
+          : "This excerpt is unavailable. Submit the question again to refresh its sources.");
+      });
+    return () => request.abort();
+  }, [open, canInspect, send, citation.chunk_id]);
 
-  return <li className="evidence-row">
-    <div className="source-reference"><span className="source-index">{number}</span><div><strong>{citation.document_name}</strong>
-      <small>{label(citation.authority)}{citation.page_number ? " · Page " + citation.page_number : ""}</small></div></div>
-    {inspect && <button className="secondary small" aria-expanded={open} aria-controls={"source-" + number}
-      onClick={() => setOpen(value => !value)}>{open ? "Hide excerpt" : "View excerpt"}</button>}
-    {open && <div id={"source-" + number} className="excerpt" aria-live="polite">
-      {error ? <p role="alert">{error}</p> : excerpt === null ? <p role="status">Checking access to this excerpt…</p> : <p>{excerpt}</p>}
-    </div>}
+  return <li id={"evidence-note-" + number} className={"evidence-row" + (open ? " selected" : "")} tabIndex={-1}>
+    <div className="source-reference">
+      <span className="source-index" aria-hidden="true">[{number}]</span>
+      <div><strong>{citation.document_name}</strong>
+      <small>{label(citation.authority)}{citation.page_number ? " · Page " + citation.page_number : ""}</small></div>
+    </div>
+    {canInspect && <button type="button" className="source-toggle text-button"
+      aria-expanded={open} aria-controls={"source-" + number} onClick={toggle}>{open ? "Hide excerpt" : "View excerpt"}</button>}
+    <div id={"source-" + number} className="excerpt-fold" hidden={!open || !canInspect}>
+      <div className="excerpt" aria-live="polite">
+        {error ? <p>{error}</p> : excerpt === null ? <p role="status">Checking access to this excerpt…</p> : <p>{excerpt}</p>}
+      </div>
+    </div>
   </li>;
 }
 
-export default function Assistant({ send, system, result, onResult, onPending, inspect, catalogEpoch }: {
+function Release({ result, canInspect, visible, send, inspect }: {
+  result: QueryResult; canInspect: boolean; visible: boolean; send: Send; inspect: () => void;
+}) {
+  const terminal = result.terminal;
+  const governance = terminal.governance;
+  const released = terminal.decision === "answer";
+  const citations = released ? terminal.retrieval_metadata ?? [] : [];
+  const [selected, setSelected] = useState<number | null>(null);
+  const origin = useRef<HTMLButtonElement | null>(null);
+
+  function selectReference(event: MouseEvent<HTMLButtonElement>, number: number) {
+    origin.current = event.currentTarget;
+    setSelected(number);
+    requestAnimationFrame(() => document.getElementById("evidence-note-" + number)?.focus());
+  }
+
+  function toggleNote(number: number) {
+    if (selected === number) {
+      setSelected(null);
+      origin.current?.focus();
+    } else {
+      origin.current = null;
+      setSelected(number);
+    }
+  }
+
+  return <section className={"result reading-grid decision-" + terminal.decision} aria-label="Query decision">
+    <div className="reading-content">
+      <div className="result-meta" aria-live="polite">
+        <span className={"badge " + terminal.decision}>
+          {released ? <CheckCircle2 size={15}/> : <CircleAlert size={15}/>}
+          {terminal.decision.toUpperCase()}
+        </span>
+        <span className="technical">{execution(terminal)}</span>
+        <span className="query-time technical"><Clock3 size={14}/> {(result.duration / 1000).toFixed(2)} s elapsed</span>
+      </div>
+      <h2>{result.question}</h2>
+      {(!released || terminal.reason_code !== "grounded_answer") && <p className="decision-reason">
+        {decisionReasons[terminal.reason_code] ?? "The service recorded a release decision. See the inspector for details."}
+      </p>}
+      {released && <div className="answer" aria-label="Released answer">
+        {result.answer.split(/(\[Document [1-9]\d*\])/g).map((part, index) => {
+          const match = /^\[Document ([1-9]\d*)\]$/.exec(part);
+          const number = match ? Number(match[1]) : 0;
+          const source = citations[number - 1];
+          return source ? <button key={index} className="inline-citation" aria-controls={"evidence-note-" + number}
+            aria-expanded={selected === number} aria-label={"Open source " + number + ": " + source.document_name}
+            onClick={event => selectReference(event, number)}>[{number}]</button> : part;
+        })}
+      </div>}
+      {released && governance.verification_backend && <p className="result-method technical">
+        {inference(governance.inference_backend)} · {label(governance.verification_backend)} verifier
+      </p>}
+      <button className="text-button" onClick={inspect}>Inspect this decision <ArrowRight size={16}/></button>
+    </div>
+    {citations.length > 0 && <aside className="evidence-list" aria-labelledby="evidence-heading">
+      <h3 id="evidence-heading">Authorized evidence</h3>
+      <ol>{citations.map((citation, index) => <SourceNote citation={citation} key={citation.chunk_id} number={index + 1}
+        send={send} canInspect={canInspect} open={visible && selected === index + 1}
+        toggle={() => toggleNote(index + 1)}/>)}</ol>
+    </aside>}
+  </section>;
+}
+
+export default function Assistant({ send, system, result, onResult, onPending, inspect, catalogEpoch, visible, role }: {
   send: Send; system: System | null; result: QueryResult | null; onResult: (value: QueryResult | null) => void;
-  onPending: (value: boolean) => void; inspect: () => void; catalogEpoch: number;
+  onPending: (value: boolean) => void; inspect: () => void; catalogEpoch: number; visible: boolean; role: string;
 }) {
   const [question, setQuestion] = useState("");
   const [confirmed, setConfirmed] = useState(false);
@@ -107,17 +182,13 @@ export default function Assistant({ send, system, result, onResult, onPending, i
     }
   }
 
-  const terminal = result?.terminal;
-  const governance = terminal?.governance;
-  const citations = terminal?.decision === "answer" ? terminal.retrieval_metadata ?? [] : [];
-  return <div className="assistant-grid">
-    <div className="stack">
-      <section className="surface composer" aria-labelledby="ask-heading">
-        <div className="section-heading"><h2 id="ask-heading"><BookOpen size={19}/> Ask a question</h2></div>
-        <p className="muted">Search the knowledge available to your account. The server checks evidence before releasing an answer.</p>
+  return <div className="assistant">
+    <div className="query-board reading-grid">
+      <section className="composer" aria-labelledby="ask-heading">
+        <h2 id="ask-heading">Ask a question</h2>
         <form onSubmit={query} className="form-stack">
           <label htmlFor="question">Your question</label>
-          <textarea id="question" ref={input} rows={4} maxLength={4000} required value={question}
+          <textarea id="question" ref={input} rows={3} maxLength={4000} required value={question}
             onChange={event => setQuestion(event.target.value)} placeholder="Ask about a policy, procedure, or record…"/>
           {system?.hosted_research && <label className="checkbox">
             <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)}/>
@@ -129,47 +200,25 @@ export default function Assistant({ send, system, result, onResult, onPending, i
           </div>
         </form>
       </section>
-      {pending && <div className="result-placeholder" role="status"><Clock3 size={21}/><div><strong>Waiting for the release decision</strong><p>The service is processing the question.</p></div></div>}
-      {error && <div className="notice alert" role="alert">{error}</div>}
-      {result && terminal && governance && <section className="surface result" aria-label="Query decision" aria-live="polite">
-        <div className="result-meta">
-          <span className={"badge " + terminal.decision}>{terminal.decision === "answer" ? <CheckCircle2 size={15}/> : <CircleAlert size={15}/>}
-            {terminal.decision.toUpperCase()}</span>
-          <span className="badge neutral">{execution(terminal)}</span>
-          <span className="query-time"><Clock3 size={15}/> {(result.duration / 1000).toFixed(2)} s elapsed</span>
-        </div>
-        <h2>{result.question}</h2>
-        <p className="muted">{decisionReasons[terminal.reason_code] ?? "The service recorded a release decision. See the inspector for details."}</p>
-        {terminal.decision === "answer" && <div className="answer">{result.answer}</div>}
-        {terminal.decision === "answer" && governance.verification_backend && <p className="result-method">
-          {inference(governance.inference_backend)} · {label(governance.verification_backend)} verifier
-        </p>}
-        {citations.length > 0 && <div className="evidence-list">
-          <h3><FileText size={17}/> Authorized evidence</h3>
-          <ol>{citations.map((citation, index) => <Evidence citation={citation} key={citation.chunk_id} number={index + 1}
-            send={send} inspect={Boolean(system?.catalog)}/>)}</ol>
-        </div>}
-        <button className="text-button" onClick={inspect}>Inspect this decision <ArrowRight size={16}/></button>
-      </section>}
-      {!result && !pending && !error && <div className="result-placeholder"><Search size={23}/>
-        <div><strong>No query submitted</strong><p>The release decision and any authorized citations will appear here.</p></div>
-      </div>}
+      <aside className="assistant-aside" aria-label="Query context">
+        <section className="context">
+          <h2>Retrieval context</h2>
+          <dl><dt>Authenticated role</dt><dd>{label(role)}</dd>
+            <dt>Configured inference</dt><dd>{system ? inference(system.configured_inference) : "Unavailable"}</dd></dl>
+          {system?.corpus.startsWith("alder-circuit") && <p className="muted">{corpusName(system.corpus)} is a fictional corpus.</p>}
+        </section>
+        {!result && !pending && system?.corpus === "alder-circuit-enterprise-v2.0.0" && <section className="examples">
+          <h3>Try a question</h3>
+          {examples.map(example => <button type="button" key={example} onClick={() => { setQuestion(example); input.current?.focus(); }}>
+            <span>{example}</span><ArrowRight size={15}/>
+          </button>)}
+        </section>}
+      </aside>
     </div>
-    <aside className="assistant-aside" aria-label="Query context">
-      <section className="surface context">
-        <h2><ShieldCheck size={18}/> Retrieval context</h2>
-        <dl>
-          <dt>Active corpus</dt><dd>{system ? corpusName(system.corpus) : "Checking…"}</dd>
-          <dt>Configured inference</dt><dd>{system ? inference(system.configured_inference) : "Unavailable"}</dd>
-        </dl>
-        {system?.corpus.startsWith("alder-circuit") && <p className="muted">Alder Circuit records are fictional.</p>}
-      </section>
-      {system?.corpus === "alder-circuit-enterprise-v2.0.0" && <section className="examples">
-        <h2>Try a question</h2>
-        {examples.map(example => <button type="button" key={example} onClick={() => { setQuestion(example); input.current?.focus(); }}>
-          <span>{example}</span><ArrowRight size={15}/>
-        </button>)}
-      </section>}
-    </aside>
+    {pending && <div className="result-placeholder pending-state" role="status"><Clock3 size={19}/>
+      <div><strong>Waiting for the release decision</strong><p>The service is processing the question.</p></div></div>}
+    {error && <div className="notice alert" role="alert">{error}</div>}
+    {result && <Release key={result.question + result.duration} result={result} canInspect={Boolean(system?.catalog)}
+      visible={visible} send={send} inspect={inspect}/>}
   </div>;
 }

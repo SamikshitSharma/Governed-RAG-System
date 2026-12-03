@@ -1,13 +1,14 @@
 "use client";
 
-import { Activity, ArrowRight, BookOpen, Database, FlaskConical, History, LogOut, Menu, Settings, ShieldCheck } from "lucide-react";
+import { Activity, ArrowRight, LogOut, Menu, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import Assistant from "./assistant";
 import CatalogPanel, { AuditPanel } from "./catalog-panel";
 import Inspector from "./inspector";
 import LegacyAdmin from "./legacy-admin";
 import ResearchPanel from "./research-panel";
+import ProvenanceMark, { academicTitle } from "./provenance-mark";
 import { corpusName, inference, label, readJson } from "./workspace";
 import type { QueryResult, Research, Send, System } from "./workspace";
 
@@ -17,15 +18,37 @@ type Health = "Checking" | "Online" | "Unavailable";
 type Theme = "system" | "light" | "dark";
 
 const navigation = [
-  { id: "assistant", name: "Knowledge Assistant", icon: BookOpen },
-  { id: "inspector", name: "Governance Inspector", icon: ShieldCheck },
-  { id: "knowledge", name: "Knowledge Base", icon: Database },
-  { id: "audit", name: "Administrative Audit", icon: History, capability: "mutation_audit_access" },
-  { id: "research", name: "Research Laboratory", icon: FlaskConical, capability: "research_access" },
-  { id: "system", name: "System & account", icon: Settings },
+  { id: "assistant", name: "Knowledge Assistant" },
+  { id: "inspector", name: "Governance Inspector" },
+  { id: "knowledge", name: "Knowledge Base" },
+  { id: "audit", name: "Administrative Audit", capability: "mutation_audit_access" },
+  { id: "research", name: "Research Laboratory", capability: "research_access" },
+  { id: "system", name: "System & account" },
 ] as const;
 
 type View = typeof navigation[number]["id"];
+
+function Masthead({ health, theme, changeTheme, children, account }: {
+  health: Health; theme: Theme; changeTheme: (theme: Theme) => void;
+  children?: ReactNode; account?: ReactNode;
+}) {
+  return <header className="masthead">
+    <div className="masthead-line frame">
+      <div className="brand"><ProvenanceMark className="brand-mark"/><span>Governed RAG</span></div>
+      <div className="top-actions">
+        <span className={"connection " + health.toLowerCase()}><Activity size={15} aria-hidden="true"/>
+          <span>Local API · {health}</span></span>
+        <label className="theme"><span className="sr-only">Theme</span>
+          <select value={theme} onChange={event => changeTheme(event.target.value as Theme)}>
+            <option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option>
+          </select>
+        </label>
+        {account}
+      </div>
+    </div>
+    {children}
+  </header>;
+}
 
 function SystemPanel({ system, session, health, retry, signOut }: {
   system: System | null; session: Session; health: Health; retry: () => void; signOut: () => void;
@@ -102,9 +125,9 @@ function ResearchView({ send }: { send: Send }) {
     <p role="status">Checking research artifact integrity…</p>}</section>;
 }
 
-function Workspace({ session, health, endSession, revokeSession }: {
+function Workspace({ session, health, theme, changeTheme, endSession, revokeSession }: {
   session: Session; health: Health; endSession: (epoch: number, message: string) => void;
-  revokeSession: (value: Session) => void;
+  revokeSession: (value: Session) => void; theme: Theme; changeTheme: (theme: Theme) => void;
 }) {
   const sessionControl = useRef<AbortController | null>(null);
   const [view, setView] = useState<View>("assistant");
@@ -117,6 +140,7 @@ function Workspace({ session, health, endSession, revokeSession }: {
   const [catalogEpoch, setCatalogEpoch] = useState(0);
   const generation = useRef<number>();
   const title = useRef<HTMLHeadingElement>(null);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     sessionControl.current = new AbortController();
@@ -192,27 +216,34 @@ function Workspace({ session, health, endSession, revokeSession }: {
   }
 
   return <div className="workspace">
-    <aside className="rail">
-      <button className="menu-toggle secondary" aria-controls="workspace-nav" aria-expanded={menu} onClick={() => setMenu(value => !value)}><Menu size={17}/> Workspace menu</button>
-      <nav id="workspace-nav" aria-label="Workspace" className={menu ? "rail-nav open" : "rail-nav"}>
-        {visible.map(({id, name, icon: Icon}) =>
-          <button type="button" key={id} aria-current={route.id === id ? "page" : undefined} onClick={() => open(id)}><Icon size={18}/>{name}</button>)}
-      </nav>
-      <div className="rail-account">
-        <div className="avatar" aria-hidden="true">{session.role.slice(0, 2).toUpperCase()}</div>
-        <div><strong>{label(session.role)}</strong><small>{session.subject}</small></div>
-        <button className="icon-button" title="Sign out" aria-label="Sign out" onClick={signOut}><LogOut size={18}/></button>
+    <Masthead health={health} theme={theme} changeTheme={changeTheme} account={<div className="account-controls">
+      <span className="account-role" title={session.subject}>{label(session.role)}</span>
+      <button className="icon-button" type="button" title="Sign out" aria-label="Sign out" onClick={signOut}><LogOut size={17}/></button>
+    </div>}>
+      <div className="nav-line" onKeyDown={event => {
+        if (event.key === "Escape" && menu) { setMenu(false); menuTrigger.current?.focus(); }
+      }}>
+        <div className="frame nav-frame">
+          <button ref={menuTrigger} className="menu-toggle" type="button" aria-controls="workspace-nav" aria-expanded={menu}
+            onClick={() => setMenu(value => !value)}>
+            {menu ? <X size={17}/> : <Menu size={17}/>} Workspace menu
+          </button>
+          <nav id="workspace-nav" aria-label="Workspace" className={menu ? "workspace-nav open" : "workspace-nav"}>
+            {visible.map(({id, name}) => <button type="button" key={id}
+              aria-current={route.id === id ? "page" : undefined} onClick={() => open(id)}>{name}</button>)}
+          </nav>
+        </div>
       </div>
-    </aside>
+    </Masthead>
     <main id="main-content" className="main-content" tabIndex={-1}>
       <header className="page-heading">
         <h1 tabIndex={-1} ref={title}>{route.name}</h1>
-        {system && <span className="context-label"><Database size={15}/>{corpusName(system.corpus)}</span>}
+        {system && <span className="context-label">{corpusName(system.corpus)}</span>}
       </header>
       {systemError && <div className="notice alert" role="alert">Workspace permissions and runtime details are temporarily unavailable.
         <button className="secondary" onClick={() => setRevision(value => value + 1)}>Retry</button></div>}
       <div hidden={route.id !== "assistant"}>
-        <Assistant send={send} system={system} result={result} onResult={publish}
+        <Assistant send={send} system={system} result={result} onResult={publish} visible={route.id === "assistant"} role={session.role}
           onPending={setQueryPending} inspect={() => open("inspector")} catalogEpoch={catalogEpoch}/>
       </div>
       {route.id === "inspector" && <Inspector result={result} pending={queryPending} details={Boolean(system?.inspect_details)}/>}
@@ -293,27 +324,24 @@ export default function Home() {
     finally { setSigningIn(false); }
   }
 
+  function changeTheme(value: Theme) {
+    setTheme(value);
+    try { localStorage.setItem("governed-rag.theme", value); } catch {}
+  }
+
   return <div className="site" data-theme={theme}>
     <a className="skip-link" href="#main-content">Skip to content</a>
-    <header className="topbar">
-      <div className="brand"><span className="brand-mark"><ShieldCheck size={21}/></span><strong>Governed RAG</strong></div>
-      <div className="top-actions">
-        <span className={"connection " + health.toLowerCase()}><Activity size={15}/><span>Local API · {health}</span></span>
-        <label className="theme"><span className="sr-only">Theme</span><select value={theme} onChange={event => {
-          const value = event.target.value as Theme;
-          setTheme(value);
-          try { localStorage.setItem("governed-rag.theme", value); } catch {}
-        }}><option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option></select></label>
-      </div>
-    </header>
-    {session ? <Workspace key={session.epoch} session={session} health={health} endSession={endSession} revokeSession={revokeSession}/> :
-      <main className="signin-layout" id="main-content" tabIndex={-1}>
-        <div className="signin-intro">
-          <span className="context-label"><Database size={16}/> Alder Circuit · Fictional dataset</span>
-          <h1>Enterprise knowledge workspace</h1>
-          <p>Ask questions, inspect release decisions, and manage authorized evidence from your local research environment.</p>
-        </div>
-        <section className="surface sign-in">
+    {session ? <Workspace key={session.epoch} session={session} health={health} theme={theme} changeTheme={changeTheme}
+      endSession={endSession} revokeSession={revokeSession}/> : <>
+      <Masthead health={health} theme={theme} changeTheme={changeTheme}/>
+      <main className="signin-layout frame" id="main-content" tabIndex={-1}>
+        <header className="signin-intro">
+          <p className="technical atelier-name">The Evidence Atelier</p>
+          <h1>Knowledge,<br className="display-break"/> with provenance.</h1>
+          <p>Ask a question of the knowledge your role can access. Read grounded answers with their sources, or see why a decision was withheld.</p>
+        </header>
+        <section className="sign-in">
+          <ProvenanceMark className="signin-seal"/>
           <h2>Sign in</h2><p className="muted">Use the local access token issued for your role.</p>
           <form onSubmit={signIn} className="form-stack">
             <label htmlFor="access-token">Access token</label>
@@ -322,6 +350,12 @@ export default function Home() {
           </form>
           {notice && <p className="notice" role="status">{notice}</p>}
         </section>
-      </main>}
+        <figure className="provenance-figure">
+          <ProvenanceMark className="provenance-study"/>
+          <figcaption><span>Authorized sources</span><span>Grounded answers</span><span>Controlled release</span></figcaption>
+        </figure>
+        <footer className="project-credit"><span>Alder Circuit · Fictional dataset</span><span>{academicTitle}</span></footer>
+      </main>
+    </>}
   </div>;
 }

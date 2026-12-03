@@ -1,4 +1,3 @@
-import { BarChart3 } from "lucide-react";
 import type { Metric, Research } from "./workspace";
 import { label } from "./workspace";
 
@@ -27,14 +26,21 @@ function fraction(value?: Metric) {
 export default function ResearchPanel({ data }: { data: Research }) {
   const keys = Object.keys(data.definitions);
   const executions = Object.values(data.results).reduce((total, row) => total + row.completed, 0);
-  return <div className="stack">
-    {data.integration && <section className="surface">
+  return <div className="publication">
+    <nav className="publication-contents" aria-label="Research contents">
+      {data.integration && <><a href="#integration">Recorded integration</a><a href="#candidate">Benchmark candidate</a></>}
+      <a href="#pilot">Frozen pilot</a><a href="#faults">Controlled faults</a>
+    </nav>
+    {data.integration && <section className="surface publication-section" id="integration">
       <h2>Recorded live integration</h2>
       <p className="muted">Expected terminal decision matches from separate development runs.</p>
       <div className="table-wrap" role="region" aria-label="Historical live integration matrices" tabIndex={0}>
         <table><thead><tr><th scope="col">Operation</th><th scope="col">Run</th><th scope="col">Decision matches</th></tr></thead>
           <tbody>{data.integration.matrices.map(run => <tr key={run.operation}>
-            <th scope="row">{run.operation}</th><td>{run.title}</td><td>{run.matches}/{run.cases}</td>
+            <th scope="row" className="technical">OP{run.operation}</th><td>{run.title}</td>
+            <td className="research-measure"><strong>{run.matches}/{run.cases}</strong>
+              <span className="measure-units" aria-hidden="true">{Array.from({length: run.cases}, (_, index) =>
+                <i key={index} className={index < run.matches ? "matched" : ""}/>)}</span></td>
           </tr>)}</tbody>
         </table>
       </div>
@@ -43,7 +49,7 @@ export default function ResearchPanel({ data }: { data: Research }) {
         {data.integration.provenance.map(item => <div key={item.source}><dt>{item.source}</dt><dd className="hash">{item.sha256}</dd></div>)}
       </dl></details>
     </section>}
-    {data.integration && <section className="surface">
+    {data.integration && <section className="surface publication-section benchmark-section" id="candidate">
       <h2>Expanded benchmark candidate</h2>
       <p className="muted">Provisional annotations await independent review. This benchmark has not been executed.</p>
       <dl className="definition-grid">
@@ -54,7 +60,7 @@ export default function ResearchPanel({ data }: { data: Research }) {
       </dl>
     </section>}
     {data.integration === null && <p className="notice" role="status">Verified integration matrices and expanded benchmark metadata are unavailable.</p>}
-    <section className="surface research-intro">
+    <section className="surface research-intro publication-section" id="pilot">
       <h2>Frozen exploratory B0–B3 pilot</h2>
       <p className="muted">Local extractive generation with provisional annotations. Read-only aggregate results.</p>
       <div className="research-facts">
@@ -70,14 +76,15 @@ export default function ResearchPanel({ data }: { data: Research }) {
       </dl></details>
     </section>
     <section className="surface">
-      <h3>Experimental configurations</h3>
+      <details className="method-notes"><summary>Experimental configurations</summary>
       <dl className="config-list">
         {keys.map(key => <div key={key}><dt>{key}</dt><dd>{data.definitions[key]}
           <small>{data.results[key].completed}/{data.results[key].attempted} completed · {data.results[key].failures} failures</small></dd></div>)}
       </dl>
+      </details>
     </section>
     <section className="surface">
-      <h3 className="icon-title"><BarChart3 size={18}/> Natural-output comparison</h3>
+      <h3>Natural-output comparison</h3>
       <p className="muted">Exact decision match measures terminal choices. Fact correctness uses a separate rubric.</p>
       <div className="table-wrap" role="region" aria-label="Frozen pilot comparison" tabIndex={0}><table><caption className="sr-only">Pilot metric numerators and denominators by configuration</caption>
         <thead><tr><th scope="col">Measure</th>{keys.map(key => <th scope="col" key={key}>{key}</th>)}</tr></thead>
@@ -103,7 +110,7 @@ export default function ResearchPanel({ data }: { data: Research }) {
       <p><strong>{data.mismatch.label}.</strong> The label expected {data.mismatch.expected}, and B3 returned {data.mismatch.observed}.</p>
       <p className="muted">Candidate search and context selection differ across stages. Retrieval varied across index rebuilds. Human adjudication is pending, and these results do not establish hosted model performance.</p>
     </section>
-    <section className="surface">
+    <section className="surface publication-section" id="faults">
       <h3>Controlled fault injection</h3>
       <p className="muted">Deliberately modified drafts. These runs are separate from the natural-output comparison.</p>
       <div className="table-wrap" role="region" aria-label="Injected-fault results" tabIndex={0}><table><thead><tr><th scope="col">Fault</th><th scope="col">Configuration</th><th scope="col">Decision</th><th scope="col">Repairs</th></tr></thead>
