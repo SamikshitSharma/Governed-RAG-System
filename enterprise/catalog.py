@@ -394,14 +394,19 @@ class Catalog:
         raise rejection
 
     def inventory(self, actor: Principal):
+        return self.inventory_snapshot(actor)[1]
+
+    def inventory_snapshot(self, actor: Principal):
         with self.transaction() as db:
             if self.identity(db, actor.session_digest) != actor:
                 raise Rejected(401, "session-inactive")
+            generation = db.execute("SELECT generation FROM catalog_state WHERE id=1").fetchone()[0]
             rows = db.execute("""SELECT d.id document_id,v.id version_id,v.predecessor,v.filename,v.title,
                                  v.authority,v.acl,v.checksum,v.provenance,v.scope,v.effective,v.expires,v.chunk_count
                                  FROM documents d JOIN versions v ON v.id=d.current_version
                                  WHERE d.deleted=0 ORDER BY v.filename,d.id""")
-            return [dict(r) | {"state": "active"} for r in rows if permits(actor.role, r["authority"], json.loads(r["acl"]))]
+            visible = [dict(r) | {"state": "active"} for r in rows if permits(actor.role, r["authority"], json.loads(r["acl"]))]
+            return generation, visible
 
     def version_history(self, actor: Principal, document: str):
         with self.transaction() as db:
@@ -452,14 +457,17 @@ class Catalog:
                 raise Rejected(403, "operation-not-permitted")
             return [dict(r) for r in db.execute("SELECT * FROM mutations ORDER BY seq DESC LIMIT 100")]
 
-    def release_lock(self, actor: Principal, generation: int):
+    def release_lock(self, actor: Principal, generation: int | None):
         db = self.connect()
         try:
             db.execute("PRAGMA busy_timeout=750")
             db.execute("BEGIN IMMEDIATE")
-            active = db.execute("SELECT generation FROM catalog_state WHERE id=1").fetchone()[0]
-            if active != generation or self.identity(db, actor.session_digest) != actor:
+            if self.identity(db, actor.session_digest) != actor:
                 raise Rejected(409, "query-snapshot-invalidated")
+            if generation is not None:
+                active = db.execute("SELECT generation FROM catalog_state WHERE id=1").fetchone()[0]
+                if active != generation:
+                    raise Rejected(409, "query-snapshot-invalidated")
             return db
         except BaseException:
             db.close()

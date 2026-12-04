@@ -78,13 +78,17 @@ def mutation_source(payload):
                   payload.expires, raw)
 
 
-@router.get("/catalog")
-def inventory(actor: Authenticated):
-    catalog = profile()
+def inventory_snapshot(actor):
     try:
-        return {"documents": catalog.inventory(actor)}
+        return profile().inventory_snapshot(actor)
     except (Rejected, sqlite3.Error) as exc:
         raise to_http(exc) from None
+
+
+@router.get("/catalog")
+def inventory(actor: Authenticated):
+    generation, rows = inventory_snapshot(actor)
+    return CatalogRead(actor, generation, {"documents": rows})
 
 
 @router.post("/catalog")
@@ -130,7 +134,7 @@ async def mutate_endpoint(request: Request, actor: Authenticated):
 @router.get("/catalog-audit")
 def audit_endpoint(actor: Authenticated):
     try:
-        return {"events": profile().review_mutations(actor)}
+        return CatalogRead(actor, None, {"events": profile().review_mutations(actor)})
     except (Rejected, sqlite3.Error) as exc:
         raise to_http(exc) from None
 

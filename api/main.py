@@ -413,9 +413,10 @@ async def health_endpoint() -> StatusResponse:
 
 
 @app.get("/session")
-async def session_endpoint(principal: Authenticated) -> dict:
+async def session_endpoint(principal: Authenticated):
     if enterprise_active():
-        return {"role": principal.role, "subject": principal.subject, "can_revoke": True}
+        identity = {"role": principal.role, "subject": principal.subject, "can_revoke": True}
+        return enterprise_api.CatalogRead(principal, None, identity)
     return {"role": principal.role}
 
 
@@ -452,9 +453,12 @@ def _system(principal: Principal) -> dict:
 
 
 @app.get("/system")
-async def system_endpoint(principal: Authenticated) -> dict:
+async def system_endpoint(principal: Authenticated):
     await _wait_for_vector_store_ready()
-    return await run_in_threadpool(_system, principal)
+    details = await run_in_threadpool(_system, principal)
+    if enterprise_active():
+        return enterprise_api.CatalogRead(principal, details["catalog_generation"], details)
+    return details
 
 
 def _authorized_inventory(role: str) -> tuple[list[str], int]:
@@ -464,22 +468,24 @@ def _authorized_inventory(role: str) -> tuple[list[str], int]:
 
 
 @app.get("/documents", response_model=DocumentsResponse)
-async def documents_endpoint(principal: Authenticated) -> DocumentsResponse:
+async def documents_endpoint(principal: Authenticated):
     await _wait_for_vector_store_ready()
     if enterprise_active():
-        inventory = await run_in_threadpool(Catalog().inventory, principal)
-        return DocumentsResponse(documents=[row["filename"] for row in inventory])
+        generation, inventory = await run_in_threadpool(enterprise_api.inventory_snapshot, principal)
+        payload = DocumentsResponse(documents=[row["filename"] for row in inventory])
+        return enterprise_api.CatalogRead(principal, generation, payload.model_dump())
     names, _ = await run_in_threadpool(_authorized_inventory, principal.role)
     return DocumentsResponse(documents=names)
 
 
 @app.get("/vector-stats", response_model=VectorStatsResponse)
-async def vector_stats_endpoint(principal: Authenticated) -> VectorStatsResponse:
+async def vector_stats_endpoint(principal: Authenticated):
     await _wait_for_vector_store_ready()
     if enterprise_active():
-        inventory = await run_in_threadpool(Catalog().inventory, principal)
+        generation, inventory = await run_in_threadpool(enterprise_api.inventory_snapshot, principal)
         count = sum(row["chunk_count"] for row in inventory)
-    else:
-        _, count = await run_in_threadpool(_authorized_inventory, principal.role)
+        payload = VectorStatsResponse(backend="sqlite-catalog", total_chunks=count)
+        return enterprise_api.CatalogRead(principal, generation, payload.model_dump())
+    _, count = await run_in_threadpool(_authorized_inventory, principal.role)
     system = await run_in_threadpool(_system, principal)
     return VectorStatsResponse(backend=system["vector_store"], total_chunks=count)

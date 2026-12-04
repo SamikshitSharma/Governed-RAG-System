@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException
 
 from api.auth import Authenticated
 from config import BASE_DIR, RELEASE_MODE
+from enterprise.api import CatalogRead
 from enterprise.catalog import active as enterprise_active
 
 router = APIRouter(tags=["research"])
@@ -104,7 +105,7 @@ def research_summary(principal: Authenticated):
         from secure_release.state import read_research
 
         try:
-            return read_research(Path("/state"))
+            return CatalogRead(principal, None, read_research(Path("/state")))
         except (OSError, ValueError, KeyError, TypeError):
             raise HTTPException(status_code=503, detail="Verified research results are unavailable.") from None
     root = Path(os.getenv("GOVERNED_RAG_RESEARCH_DIR", str(BASE_DIR.parent / "Research_Evidence")))
@@ -117,4 +118,5 @@ def research_summary(principal: Authenticated):
             frozen["integration"] = integration_projection(root)
         except (OSError, ValueError, KeyError, TypeError):
             frozen["integration"] = None
+        return CatalogRead(principal, None, frozen)
     return frozen
