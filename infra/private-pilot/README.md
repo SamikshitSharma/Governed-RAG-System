@@ -1,6 +1,6 @@
 # Governed RAG private Linux pilot
 
-Phase 1 covers local release engineering. The Azure steps below require separate Phase 2 authorization.
+The Phase 2 checkpoint covers local release readiness and read-only Azure checks. Azure provisioning, scheduling and pilot execution require separate owner authorization.
 
 ## Build the local release
 
@@ -42,7 +42,42 @@ Open http://127.0.0.1:3030. Nginx is reachable on VM loopback only. The edge, Ne
 
 - Stop the API for maintenance. Run **python -m secure_release.state backup SOURCE TARGET** inside the verified image with the state and private backup destination mounted. It snapshots the catalog and ledger, checks integrity and records their hashes. Transfer the encrypted backup off the guest before teardown.
 - Roll back to an approved, schema-compatible application image while keeping current catalog and identity state. For data recovery use **python -m secure_release.state restore BACKUP CURRENT TARGET**. It prepares a separate directory, carries forward the current ledger, preserves the later catalog separately for audit and revokes all restored sessions. Verify integrity and issue fresh tokens before activating restored data. Resolve loss of the current ledger against the authoritative project record before promotion. Keep provider dispatch disabled.
-- Limit the pilot to 40 allocated compute hours and 72 hours of resource retention. Start deallocation before 36 allocated hours and verify **Stopped (deallocated)**. Begin approved cleanup by hour 60 after backup transfer. Verify deletion of the dedicated resource group, including both disks, IPv4 and any optional incremental snapshot, before hour 72. Inspect for remaining tagged resources and reconcile delayed meter data. The expiry tag and cost alerts are operational reminders. Keep the subscription spending limit On.
 - Public use requires separate Entra OIDC approval and verification, including PKCE, exact TLS redirects, signature, issuer, audience, expiry, nonce and server-owned roles keyed by tenant and immutable object ID. Verify consent, licensing, revoke behavior, and network isolation before exposure.
 
 **GR-DESIGN-001 remains open and mandatory.** Operation 09D is the functional interface baseline. After the remaining engineering operations, implement the owner-approved creative and experiential redesign using the previously supplied twelve references and the [owner's portfolio](https://samikshit-sharma-software-systems-a2or4eac1.vercel.app/). Keep PR #1 open until engineering and owner-approved visual acceptance.
+
+## Pilot window and independent lifecycle controls
+
+Use the exact approved plan stored privately on D:. The staged proposal uses resource group **rg-governed-rag-private-pilot-20261207** and VM **grag-pilot** in **Central India**, zone **2** with zone **3** as fallback. Its illustrative UTC times are 7 December 2026 09:00 start, 13:00 deallocate, 13:30 verify deallocated, and 8 December 08:00 start teardown and 09:00 verify deletion. Treat any new start window as a new plan with matching group date, run ID and deadlines. Tag the dedicated group with workload **governed-rag-private-pilot**, its unique **pilotRunId**, and **deleteByUtc** equal to the approved deletion verification time. Pass the matching tags to Bicep. Keep the approved group isolated and leave snapshots out of the default inventory.
+
+Before provisioning is authorized, [pilot-lifecycle.ps1](pilot-lifecycle.ps1) can validate the local plan with **-Mode Plan**, which does no Azure work. **-Mode Inspect** uses read-only calls. Once authorized, use an operator-owned Windows Task Scheduler task on an always-on workstation under the current Azure CLI identity. Set a recurring trigger every 10 minutes for each stage, starting at the deallocation and teardown times converted from UTC, with missed-run recovery, wake, network availability, and overlapping executions disabled. Use the full PowerShell 7.5 or newer executable path, the script on D:, and an execution limit shorter than the repetition interval. Dry-run **Inspect** under that identity first. Configure task history and check results from the operator workstation. A nonzero exit means a pending action or failed prerequisite. Repeated runs poll the observed state. End task repetition after confirmed completion. In the future approved pilot, configure and verify Azure VM auto-shutdown at the planned UTC time as an independent compute backstop. Azure VM auto-shutdown does not remove disks, the IP or the group.
+
+Use these commands only after approving the exact scope and time window. Keep the plan, backup receipt and encrypted archive in a protected directory on D:.
+
+~~~powershell
+$pilot = Get-Content -Raw -LiteralPath $approvedPlan | ConvertFrom-Json
+& $lifecycle -PlanFile $approvedPlan -Mode Inspect
+& $lifecycle -PlanFile $approvedPlan -Mode Deallocate -ApprovedRunId $pilot.runId
+& $lifecycle -PlanFile $approvedPlan -Mode Teardown -ApprovedRunId $pilot.runId -BackupReceipt $receiptPath
+~~~
+
+The teardown command verifies the exact group ID, ownership tags, approved resource IDs, VM deallocation and checksum of the verified encrypted backup on the operator workstation. The receipt is an operator attestation with fields **runId**, **archive** (absolute path to ciphertext), **sha256**, **encrypted**, **restoreVerified**, and **verifiedUtc** in UTC. Transfer the checksummed backup off the VM over SSH, preserve the existing approved encryption procedure, and validate the recovered SQLite files before signing the receipt. Keep the encryption key separate. A missing backup or unexpected resource stops automated deletion and requires manual review before the deadline. If a later snapshot is specifically approved, record its purpose, billable retention and exact ID. It requires a separately reviewed inventory and teardown path.
+
+### Manual fallback
+
+After explicit authorization, use these commands from an authenticated operator shell if the scheduled task fails or if an early shutdown is needed. Confirm the exact subscription ID, resource group, ownership tags and inventory before acting. Verify the backup receipt before manual deletion.
+
+~~~powershell
+$sub = $pilot.subscriptionId
+$rg = $pilot.group
+$vm = $pilot.vm
+az group show --subscription $sub --name $rg --query "{id:id,tags:tags,location:location}" -o json
+az resource list --subscription $sub --resource-group $rg --query "[].{id:id,type:type}" -o table
+az vm deallocate --subscription $sub --resource-group $rg --name $vm --no-wait
+az vm get-instance-view --subscription $sub --resource-group $rg --name $vm --query "instanceView.statuses[].code" -o tsv
+az group delete --subscription $sub --name $rg --yes --no-wait
+az group exists --subscription $sub --name $rg
+az resource list --subscription $sub --tag "pilotRunId=$($pilot.runId)" --query "[].id" -o tsv
+~~~
+
+Confirm **PowerState/deallocated** before group deletion, then poll until the exact group is absent and no inventory remains with the run ID. Inspect for retained unattached disks, IPs or schedules in the subscription. Capture verification output and delayed billing records. When there is no scheduled execution, use the manual check at 13:30 UTC and 09:00 UTC on the applicable days. Escalate failed automation to the pilot owner before the time limits. The normal run aims for about four hours, with a five-hour compute estimate for retries. The 40 allocated hours and 72 retained hours are upper bounds. Cost alerts and Azure's student spending limit are separate controls.

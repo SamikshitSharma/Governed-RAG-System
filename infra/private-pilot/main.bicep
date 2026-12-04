@@ -17,6 +17,7 @@ param zone string = '2'
 
 param prefix string = 'grag-pilot'
 param deleteByUtc string
+param pilotRunId string
 @allowed(['centralindia'])
 param location string = 'centralindia'
 param adminUsername string = 'ragoperator'
@@ -25,6 +26,7 @@ param platformImageVersion string = '24.04.202611301'
 var tags = {
   workload: 'governed-rag-private-pilot'
   deleteByUtc: deleteByUtc
+  pilotRunId: pilotRunId
 }
 
 
@@ -173,6 +175,7 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-11-01' = {
         version: platformImageVersion
       }
       osDisk: {
+        name: '${prefix}-os'
         createOption: 'FromImage'
         diskSizeGB: 64
         deleteOption: 'Delete'
