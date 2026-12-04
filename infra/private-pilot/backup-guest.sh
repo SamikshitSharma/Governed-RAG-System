@@ -4,7 +4,9 @@ set -eu
 umask 077
 test "$(id -u)" = 0
 test ! -e /home/ragoperator/pilot-backup.cms
+set -a
 . /etc/governed-rag/private-pilot.env
+set +a
 /bin/sh /opt/governed-rag/verify-host.sh
 systemctl stop governed-rag-private-pilot
 

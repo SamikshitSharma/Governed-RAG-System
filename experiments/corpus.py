@@ -6,7 +6,7 @@ import json
 import os
 import re
 from collections import Counter
-from datetime import date
+from datetime import date, datetime, time, timezone
 from pathlib import Path
 
 from authorization import permits
@@ -47,7 +47,7 @@ def corpus_chunks(corpus: dict) -> list[DocumentChunk]:
     if corpus.get("synthetic") is not True:
         raise ValueError("Only the declared synthetic corpus is admissible.")
     chunks, ids = [], set()
-    date.fromisoformat(corpus["snapshot_date"])
+    snapshot_time = datetime.combine(date.fromisoformat(corpus["snapshot_date"]), time.min, tzinfo=timezone.utc)
     for doc in corpus["documents"]:
         key, access, body = doc["id"], doc["access"], doc["body"]
         if not re.fullmatch(r"[a-z0-9-]+", key) or key in ids or access not in ROLES_CONFIG["authorities"]:
@@ -71,7 +71,8 @@ def corpus_chunks(corpus: dict) -> list[DocumentChunk]:
         }
         metadata = DocumentMetadata(
             key, chunk_id, access, f"{key}.txt", "txt", 0, len(body), title=doc["title"],
-            classification=access, version=doc["version"], allowed_roles=get_roles_for_authority(access), extra=extra,
+            classification=access, version=doc["version"], created_at=snapshot_time, updated_at=snapshot_time,
+            allowed_roles=get_roles_for_authority(access), extra=extra,
         )
         chunks.append(DocumentChunk(chunk_id, body, metadata))
     for doc in corpus["documents"]:

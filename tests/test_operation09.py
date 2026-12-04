@@ -1,8 +1,13 @@
 """Regression checks for the reviewed application profile boundaries."""
 from pathlib import Path
 import base64
+import hashlib
+import json
+import os
+import secrets
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -13,7 +18,7 @@ from api.auth import Principal, require_principal
 from api.main import app
 from api.research import integration_projection
 from enterprise.catalog import Catalog, RUNTIME, hash_bytes
-from experiments.corpus import DATA, SyntheticStore, build_index, read, validate_index
+from experiments.corpus import DATA, SyntheticStore, build_index, corpus_chunks, read, validate_index
 from modern_rag import runtime
 
 
@@ -72,6 +77,24 @@ class ReviewRegressions(unittest.TestCase):
         command = "import runpy,sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_path(sys.argv.pop(1), run_name='__main__')"
         subprocess.run([sys.executable, "-c", command, env_path, __file__, str(self.directory)],
                        check=True, timeout=25)
+
+    def test_demo_starts_on_an_index_built_in_a_separate_process(self):
+        repo = Path(__file__).resolve().parents[1]
+        index = self.directory / "fresh-index"
+        environment = dict(os.environ, CHROMA_PATH=str(index), GOVERNED_RAG_PROFILE="synthetic-demo",
+                           GOVERNED_RAG_LOG_DIR=str(self.directory / "logs"), EMBEDDING_BACKEND="local",
+                           ANONYMIZED_TELEMETRY="False", PYTHON_DOTENV_DISABLED="1")
+        for name in ("OP07_MODE", "OP07_APPROVED", "OP08_APPROVED", "GOVERNED_RAG_RELEASE",
+                     "GOVERNED_RAG_COMPLETION_APPROVAL_SHA256", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+            environment.pop(name, None)
+        build = ("import sys; from pathlib import Path; from experiments.corpus import DATA, build_index, read; "
+                 "build_index(Path(sys.argv[1]), read(DATA / 'corpus-v1.json'))")
+        subprocess.run([sys.executable, "-B", "-c", build, str(index)], check=True, cwd=repo,
+                       env=environment, timeout=45)
+        serve = ("import runpy,sys; suite=runpy.run_path(sys.argv[1]); "
+                 "from pathlib import Path; suite['demo_startup_check'](Path(sys.argv[2]))")
+        subprocess.run([sys.executable, "-B", "-c", serve, __file__, str(self.directory)], check=True,
+                       cwd=repo, env=environment, timeout=45)
 
     def test_citations_and_metadata_history_follow_the_active_role_and_version(self):
         database = self.directory / "catalog.sqlite"
@@ -149,6 +172,36 @@ def demo_check(directory):
                             embeddings=[[0.1] * 256], metadatas=[{"test": "fixture"}])
     with unittest.TestCase().assertRaisesRegex(RuntimeError, "validated synthetic"):
         validate_index(reopened, chunks)
+
+
+def demo_startup_check(directory):
+    case = unittest.TestCase()
+    registry = directory / "demo-identities.json"
+    token = secrets.token_urlsafe(32)
+    registry.write_text(json.dumps([{"subject": "demo-snapshot-manager", "role": "manager",
+        "sha256": hashlib.sha256(token.encode("ascii")).hexdigest(), "expires_at": int(time.time()) + 90}]),
+        encoding="utf-8")
+    headers = {"Authorization": "Bearer " + token}
+    with patch.dict(os.environ, {"GOVERNED_RAG_IDENTITY_FILE": str(registry)}):
+        with TestClient(app) as client:
+            system = client.get("/system", headers=headers)
+            case.assertEqual(system.status_code, 200)
+            case.assertEqual(system.json()["profile"], "synthetic-demo")
+            case.assertEqual(system.json()["corpus"], "alder-circuit-corpus-v1.0.0")
+            case.assertEqual(client.get("/system").status_code, 401)
+        chunks = corpus_chunks(read(DATA / "corpus-v1.json"))
+        store = SyntheticStore()
+        target = chunks[0].chunk_id
+        original = store.collection.get(ids=[target], include=["metadatas"])["metadatas"][0]
+        case.assertEqual(original["created_at"], "2026-11-30T00:00:00+00:00")
+        case.assertEqual(original["updated_at"], original["created_at"])
+        for key, changed in (("created_at", "2026-11-29T00:00:00+00:00"),
+                             ("effective_from", "2026-11-29"), ("allowed_roles", '["admin"]')):
+            store.collection.update(ids=[target], metadatas=[{**original, key: changed}])
+            with case.assertRaisesRegex(RuntimeError, "validated synthetic"):
+                validate_index(store, chunks)
+        with case.assertRaisesRegex(RuntimeError, "validated synthetic"), TestClient(app):
+            case.fail("A tampered synthetic index reached API readiness")
 
 
 if __name__ == "__main__":

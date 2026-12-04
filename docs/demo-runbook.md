@@ -4,7 +4,7 @@ Run these commands from the Governed-RAG-System repository with the recovered Py
 
 | Profile | Frontend | Backend | Index |
 |---|---|---|---|
-| Demo | http://127.0.0.1:3002 | http://127.0.0.1:8002 | Separate writable demo copy of the 39-document synthetic corpus |
+| Demo | http://127.0.0.1:3002 | http://127.0.0.1:8002 | Separate validated, immutable index of the 39-document synthetic corpus |
 | Original | http://127.0.0.1:3000 | http://127.0.0.1:8000 | Original vector_db with nine documents and 142 chunks |
 
 ## Start, verify, and stop
@@ -39,10 +39,10 @@ Renew chooses a new local directory and points the next launch at its new regist
 | Public | What is the gauge tolerance? | FLAG |
 | Engineering | What is the cache eviction grace? | ANSWER with resolved precedence |
 
-Use Auditor or Admin to open the research laboratory. Its backend validates the accepted Operation 04 artifact checksums and returns a read-only aggregate projection. Use Admin for synthetic local uploads and deletion by document ID. URL import is disabled. Uploads and deletions affect only the active profile's working index.
+Use Auditor or Admin to open the research laboratory. Its backend validates the accepted Operation 04 artifact checksums and returns a read-only aggregate projection. Demo rejects document mutations, including requests made with an Admin credential. The separate Original profile supports local Admin uploads and deletion by document ID. URL import is disabled.
 
 ## Inference and isolated Demo index
 
 The development launcher runs local extractive inference. Its retired \`-Hosted\` option returns an error. Approved hosted research uses the separate metered profiles in the Operation 07 and 08 runbooks and the cumulative provider ledger.
 
-Demo serves an immutable fictional corpus from its dedicated \`synthetic-demo-v1\` directory. It skips legacy JSON migration and original document seeding. A startup check validates indexed IDs, bodies and metadata against the declared fictional corpus. This new directory preserves existing historical indexes.
+Demo uses the dedicated `synthetic-demo-v1-snapshot-metadata` directory. The index builder derives creation and update timestamps from the declared snapshot date in UTC. The API validates indexed IDs, bodies and full metadata before accepting requests. The previous Demo cache remains available as historical evidence.

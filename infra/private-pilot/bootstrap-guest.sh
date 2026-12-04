@@ -41,7 +41,10 @@ install -m 0644 compose.yaml verify-host.sh backup_archive.py recipient-cert.pem
 install -d -m 0700 /etc/governed-rag
 install -m 0600 pilot-images.env /etc/governed-rag/private-pilot.env
 printf 'RAG_STATE_DIR=/srv/governed-state/live\nRAG_STATE_UUID=%s\n' "$uuid" >> /etc/governed-rag/private-pilot.env
+# Match the environment inherited by the same verifier when systemd starts it.
+set -a
 . /etc/governed-rag/private-pilot.env
+set +a
 /bin/sh /opt/governed-rag/verify-host.sh
 
 install -d -m 0700 /srv/governed-state/handoff
@@ -50,7 +53,7 @@ for role in public manager admin; do
         --mount type=bind,source=/srv/governed-state/live,target=/state \
         --mount type=bind,source=/srv/governed-state/handoff,target=/handoff \
         --entrypoint python "$RAG_API_IMAGE" -m secure_release.state issue \
-        /state "pilot-$role" "$role" "/handoff/$role.token"
+        /state "op08-pilot-$role" "$role" "/handoff/$role.token"
 done
 install -m 0644 governed-rag-private-pilot.service /etc/systemd/system/
 systemctl daemon-reload

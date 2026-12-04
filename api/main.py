@@ -199,7 +199,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             "service": "governed-rag-api",
         }
     )
-    if RELEASE_MODE or enterprise_active() and enterprise_hosted_enabled():
+    if RELEASE_MODE or demo_active() or (enterprise_active() and enterprise_hosted_enabled()):
+        _vector_store_ready_task = None
         await run_in_threadpool(_initialize_vector_store)
     else:
         _vector_store_ready_task = asyncio.create_task(run_in_threadpool(_initialize_vector_store))

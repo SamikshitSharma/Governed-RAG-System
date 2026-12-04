@@ -90,7 +90,8 @@ $env:GOVERNED_RAG_LOG_DIR = Join-Path $profileDir 'audit'
 $env:GOVERNED_RAG_RESEARCH_DIR = Join-Path $parent 'Research_Evidence'
 $env:CHROMA_PATH = Join-Path $repository 'vector_db'
 if ($Profile -eq 'Demo') {
-    $env:CHROMA_PATH = Join-Path $profileDir 'synthetic-demo-v1'
+    # Keep historical caches intact. Build the snapshot-timestamp format alongside them.
+    $env:CHROMA_PATH = Join-Path $profileDir 'synthetic-demo-v1-snapshot-metadata'
     $inventory = Join-Path $env:CHROMA_PATH 'synthetic-inventory.json'
     if (-not (Test-Path -LiteralPath $inventory)) {
         & $py -c "from experiments.corpus import DATA,read,build_index; import os; from pathlib import Path; build_index(Path(os.environ['CHROMA_PATH']),read(DATA/'corpus-v1.json'))"
