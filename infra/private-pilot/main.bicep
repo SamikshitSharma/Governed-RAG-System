@@ -17,6 +17,10 @@ param zone string = '2'
 
 param prefix string = 'grag-pilot'
 param deleteByUtc string
+@description('Validated plan deallocateUtc in YYYY-MM-DDTHH:mm:ssZ format.')
+@minLength(20)
+@maxLength(20)
+param deallocateUtc string
 param pilotRunId string
 @allowed(['centralindia'])
 param location string = 'centralindia'
@@ -212,6 +216,25 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-11-01' = {
       bootDiagnostics: {
         enabled: false
       }
+    }
+  }
+}
+
+resource shutdown 'Microsoft.DevTestLab/schedules@2018-09-15' = {
+  name: 'shutdown-computevm-${vm.name}'
+  location: location
+  tags: tags
+  properties: {
+    targetResourceId: vm.id
+    taskType: 'ComputeVmShutdownTask'
+    status: 'Enabled'
+    timeZoneId: 'UTC'
+    dailyRecurrence: {
+      time: '${substring(deallocateUtc, 11, 2)}${substring(deallocateUtc, 14, 2)}'
+    }
+    notificationSettings: {
+      status: 'Disabled'
+      timeInMinutes: 30
     }
   }
 }

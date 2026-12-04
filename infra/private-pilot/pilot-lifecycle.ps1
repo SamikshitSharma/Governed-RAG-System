@@ -117,8 +117,10 @@ if (-not [System.IO.Path]::IsPathFullyQualified($backup.archive) -or $backup.arc
 }
 $archive = Get-Item -LiteralPath $backup.archive
 $verified = Utc-Time $backup.verifiedUtc
-if ($backup.runId -ne $run -or $backup.encrypted -ne $true -or $backup.restoreVerified -ne $true -or
-    $archive.PSIsContainer -or $verified -lt $start -or $verified -gt [DateTimeOffset]::UtcNow -or
+if ($backup.runId -ne $run -or $backup.encrypted -isnot [bool] -or -not $backup.encrypted -or
+    $backup.restoreVerified -isnot [bool] -or -not $backup.restoreVerified -or
+    $archive.PSIsContainer -or $archive.Length -le 0 -or $archive.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+    $verified -lt $start -or $verified -gt [DateTimeOffset]::UtcNow -or
     $backup.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or
     (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash -ne $backup.sha256) {
     throw 'The backup receipt does not match this pilot or its off-guest ciphertext.'
