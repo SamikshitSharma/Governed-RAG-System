@@ -33,6 +33,13 @@ var tags = {
   pilotRunId: pilotRunId
 }
 
+// Create the single regional watcher inside the pilot group before Azure creates a VNet.
+// No Network Watcher diagnostic jobs or flow logs are configured.
+resource watcher 'Microsoft.Network/networkWatchers@2024-05-01' = {
+  name: '${prefix}-watcher'
+  location: location
+  tags: tags
+}
 
 resource nsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
   name: '${prefix}-nsg'
@@ -74,6 +81,9 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
   name: '${prefix}-net'
   location: location
   tags: tags
+  dependsOn: [
+    watcher
+  ]
   properties: {
     addressSpace: {
       addressPrefixes: [

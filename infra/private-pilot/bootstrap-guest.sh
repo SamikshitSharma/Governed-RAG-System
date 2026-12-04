@@ -41,6 +41,17 @@ install -m 0644 compose.yaml verify-host.sh backup_archive.py recipient-cert.pem
 install -d -m 0700 /etc/governed-rag
 install -m 0600 pilot-images.env /etc/governed-rag/private-pilot.env
 printf 'RAG_STATE_DIR=/srv/governed-state/live\nRAG_STATE_UUID=%s\n' "$uuid" >> /etc/governed-rag/private-pilot.env
+. /etc/governed-rag/private-pilot.env
+/bin/sh /opt/governed-rag/verify-host.sh
+
+install -d -m 0700 /srv/governed-state/handoff
+for role in public manager admin; do
+    docker run --rm --network none --pull never --user 0:0 \
+        --mount type=bind,source=/srv/governed-state/live,target=/state \
+        --mount type=bind,source=/srv/governed-state/handoff,target=/handoff \
+        --entrypoint python "$RAG_API_IMAGE" -m secure_release.state issue \
+        /state "pilot-$role" "$role" "/handoff/$role.token"
+done
 install -m 0644 governed-rag-private-pilot.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now governed-rag-private-pilot

@@ -64,6 +64,10 @@ $pilot = Get-Content -Raw -LiteralPath $approvedPlan | ConvertFrom-Json
 
 The teardown command verifies the exact group ID, ownership tags, approved resource IDs, VM deallocation and checksum of the verified encrypted backup on the operator workstation. The receipt is an operator attestation with fields **runId**, **archive** (absolute path to ciphertext), **sha256**, **encrypted**, **restoreVerified**, and **verifiedUtc** in UTC. Transfer the checksummed backup off the VM over SSH, preserve the existing approved encryption procedure, and validate the recovered SQLite files before signing the receipt. Keep the encryption key separate. A missing backup or unexpected resource stops automated deletion and requires manual review before the deadline. If a later snapshot is specifically approved, record its purpose, billable retention and exact ID. It requires a separately reviewed inventory and teardown path.
 
+When the approved plan permits early completion, pass **-Early -BackupReceipt $receiptPath** to the guarded deallocation and teardown commands after external restore verification. Teardown still requires observed deallocation. For a failed deployment that never started the application, the owner checks the exact group, deployment history and inventory before authorizing disposal of the failed allocation.
+
+The template creates the Central India Network Watcher inside the pilot resource group before creating the VNet. This keeps the regional instance within the tagged lifecycle inventory when automatic enablement is active and there is no existing watcher in the region. It creates no diagnostic jobs or flow logs. Compare subscription inventory before and after the pilot. [Microsoft Network Watcher enablement](https://learn.microsoft.com/en-us/azure/network-watcher/network-watcher-create)
+
 ### Manual fallback
 
 After explicit authorization, use these commands from an authenticated operator shell if the scheduled task fails or if an early shutdown is needed. Confirm the exact subscription ID, resource group, ownership tags and inventory before acting. Verify the backup receipt before manual deletion.

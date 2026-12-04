@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$PlanFile,
     [ValidateSet('Plan','Inspect','Deallocate','Teardown')][string]$Mode = 'Plan',
     [guid]$ApprovedRunId,
-    [string]$BackupReceipt
+    [string]$BackupReceipt,
+    [switch]$Early
 )
 $ErrorActionPreference = 'Stop'
 
@@ -77,6 +78,7 @@ $allowed = @(
     "$groupId/providers/Microsoft.Network/networkSecurityGroups/$vm-nsg",
     "$groupId/providers/Microsoft.Network/publicIPAddresses/$vm-ssh",
     "$groupId/providers/Microsoft.Network/virtualNetworks/$vm-net",
+    "$groupId/providers/Microsoft.Network/networkWatchers/$vm-watcher",
     "$groupId/providers/Microsoft.DevTestLab/schedules/shutdown-computevm-$vm"
 )
 if (@($inventory | Where-Object { $_.id -notin $allowed }).Count) {
@@ -97,8 +99,28 @@ if ($Mode -eq 'Inspect') {
 if ($ApprovedRunId -ne [guid]$run -or [DateTimeOffset]::UtcNow -lt $start) {
     throw 'A matching explicitly authorized run ID and an active pilot window are required.'
 }
+function Assert-VerifiedBackup {
+    if (-not $BackupReceipt) { throw 'A verified off-guest backup receipt is required before early deallocation or teardown.' }
+    $backup = Get-Content -LiteralPath $BackupReceipt -Raw | ConvertFrom-Json -DateKind String
+    if (-not [System.IO.Path]::IsPathFullyQualified($backup.archive) -or $backup.archive -notmatch '^[Dd]:[\\/]') {
+        throw 'Use the verified absolute D: path to the off-guest backup.'
+    }
+    $archive = Get-Item -LiteralPath $backup.archive
+    $verified = Utc-Time $backup.verifiedUtc
+    if ($backup.runId -ne $run -or $backup.encrypted -isnot [bool] -or -not $backup.encrypted -or
+        $backup.restoreVerified -isnot [bool] -or -not $backup.restoreVerified -or
+        $archive.PSIsContainer -or $archive.Length -le 0 -or $archive.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+        $verified -lt $start -or $verified -gt [DateTimeOffset]::UtcNow -or
+        $backup.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or
+        (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash -ne $backup.sha256) {
+        throw 'The backup receipt does not match this pilot or its off-guest ciphertext.'
+    }
+}
 if ($Mode -eq 'Deallocate') {
-    if ([DateTimeOffset]::UtcNow -lt $deallocate) { throw 'The scheduled deallocation time has not arrived.' }
+    if ([DateTimeOffset]::UtcNow -lt $deallocate) {
+        if (-not $Early) { throw 'The scheduled deallocation time has not arrived.' }
+        Assert-VerifiedBackup
+    }
     if ($existsVm -and $power -ne 'PowerState/deallocated') {
         if ($power -ne 'PowerState/deallocating') {
             Invoke-AzureAction vm deallocate --subscription $subscription --resource-group $plan.group --name $vm --no-wait
@@ -108,23 +130,9 @@ if ($Mode -eq 'Deallocate') {
     [pscustomobject]@{group=$plan.group;power=$power;vmExists=$existsVm} | ConvertTo-Json
     return
 }
-if ([DateTimeOffset]::UtcNow -lt $cleanup) { throw 'The approved teardown time has not arrived.' }
+if ([DateTimeOffset]::UtcNow -lt $cleanup -and -not $Early) { throw 'The approved teardown time has not arrived.' }
 if ($existsVm -and $power -ne 'PowerState/deallocated') { throw 'Verify the VM is deallocated before teardown.' }
-if (-not $BackupReceipt) { throw 'A verified off-guest backup receipt is required for teardown.' }
-$backup = Get-Content -LiteralPath $BackupReceipt -Raw | ConvertFrom-Json -DateKind String
-if (-not [System.IO.Path]::IsPathFullyQualified($backup.archive) -or $backup.archive -notmatch '^[Dd]:[\\/]') {
-    throw 'Use the verified absolute D: path to the off-guest backup.'
-}
-$archive = Get-Item -LiteralPath $backup.archive
-$verified = Utc-Time $backup.verifiedUtc
-if ($backup.runId -ne $run -or $backup.encrypted -isnot [bool] -or -not $backup.encrypted -or
-    $backup.restoreVerified -isnot [bool] -or -not $backup.restoreVerified -or
-    $archive.PSIsContainer -or $archive.Length -le 0 -or $archive.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
-    $verified -lt $start -or $verified -gt [DateTimeOffset]::UtcNow -or
-    $backup.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or
-    (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash -ne $backup.sha256) {
-    throw 'The backup receipt does not match this pilot or its off-guest ciphertext.'
-}
+Assert-VerifiedBackup
 if ($group.properties.provisioningState -ne 'Deleting') {
     Invoke-AzureAction group delete --subscription $subscription --name $plan.group --yes --no-wait
 }
