@@ -19,6 +19,18 @@ _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _NUMBER = re.compile(r"^(-?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?:\s*([A-Za-z%]+(?:\s+per\s+\w+)?))?(?=\s*(?:\(|$))")
 _UNAVAILABLE = re.compile(r"^(?:unknown|not (?:specified|available|recorded)|unavailable|tbd|pending|to be determined|under review|n/a)\b|^[-?]+$", re.I)
 _PROCEDURE = re.compile(r"\b(must|shall|required|conducted|completed|submit|steps?|procedure)\b", re.I)
+_POLICY_PREFIX = re.compile(
+    r"^(?:(?:for|in|under)\s+(?:the\s+)?(?:current\s+)?(?:policy|procedure|standard)"
+    r"|according\s+to\s+(?:the\s+)?(?:(?:stated|published|current)\s+)?"
+    r"(?:policy|procedure|standard)(?:\s+facts)?)\s*,\s*",
+    re.I,
+)
+_POLITENESS = re.compile(r"^please(?:\s*,\s*|\s+)", re.I)
+_NAMED_REQUEST = re.compile(
+    r"(?:what\s+(?:is|are|was|were)|(?:(?:can|could|would)\s+you\s+)?"
+    r"(?:tell\s+me|give\s+me|provide|identify|state|describe|list))\s+(.{1,240}?)[?.]?",
+    re.I,
+)
 
 
 class Contract(BaseModel):
@@ -163,7 +175,11 @@ def _precedence(sources: dict[str, SourceRecord]) -> dict[str, SourceRecord]:
 
 
 def _request(question: str) -> tuple[tuple[str, ...], bool, bool, str | None]:
-    match = re.fullmatch(r"(?:what (?:is|are|was|were)|describe|list)\s+(.{1,240}?)[?.]?", question.strip(), re.I)
+    request = _POLITENESS.sub("", question.strip(), count=1)
+    policy = _POLICY_PREFIX.match(request)
+    if policy:
+        request = _POLITENESS.sub("", request[policy.end():], count=1)
+    match = _NAMED_REQUEST.fullmatch(request)
     if not match:
         return (), False, False, None
     target = match[1].strip()
@@ -171,7 +187,8 @@ def _request(question: str) -> tuple[tuple[str, ...], bool, bool, str | None]:
     period = period_match[0].lower() if period_match else None
     if period_match:
         target = target[:period_match.start()] + target[period_match.end():]
-    current = bool(re.search(r"\b(?:current|currently|latest)\b", target, re.I))
+    current = bool(re.search(r"\b(?:current|currently|latest)\b", target, re.I)
+                   or policy and re.search(r"\bcurrent\b", policy[0], re.I))
     process = bool(re.search(r"\b(?:process|procedure)\s*$", target, re.I))
     target = re.sub(r"\b(?:current|currently|latest|the|metrics?|figures?)\b", " ", target, flags=re.I)
     target = re.sub(r"\s+(?:process|procedure)\s*$", "", target, flags=re.I)
@@ -218,7 +235,8 @@ def _passages(
                     match_heading = re.sub(r"^(our|company)\s+", "", heading) == re.sub(r"^(our|company)\s+", "", facet)
                     topic = _key(line)
                     if parsed and parsed[0] == facet and not process and not _UNAVAILABLE.search(parsed[1]):
-                        candidates.append((Passage(chunk_id=document.chunk_id, facet=facet, text=line), scalar(parsed[1]), scope))
+                        value = scalar(parsed[1]) or ("text", normalize(parsed[1]).casefold().rstrip("."))
+                        candidates.append((Passage(chunk_id=document.chunk_id, facet=facet, text=line), value, scope))
                     elif not parsed and match_heading and line.endswith((".", "!")) and len(topic.split()) >= 5:
                         candidates.append((Passage(chunk_id=document.chunk_id, facet=facet, text=line), None, scope))
                     elif process and topic.startswith(("annual " + facet + " ", facet + " ")) and _PROCEDURE.search(line) and line.endswith("."):

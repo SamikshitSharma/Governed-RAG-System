@@ -23,7 +23,7 @@ from experiments.pipeline import CONFIGURATIONS, TOP_K, Input, execute
 from experiments.runner import ROOT, SEED, SOURCES, WARMUP
 from models import DocumentChunk, DocumentMetadata
 
-VERSION = "alder-v2-local-comparison-1.0"
+VERSION = "alder-v2-local-comparison-1.1"
 EVIDENCE = ROOT.parent / "Research_Evidence" / "Engineering_Completion" / "research"
 ASSETS = {
     CORPUS_PATH: "4d166fc9d980899c39679477e6717717136980c59ba3f6539b211429336bea5e",
@@ -42,7 +42,7 @@ def freeze(folder, benchmark, selected):
         raise ValueError("Versioned synthetic inputs differ from the accepted snapshot.")
     counts = benchmark_summary()
     source_files = (*SOURCES, "enterprise/catalog.py", "enterprise/corpus.py", "experiments/enterprise_study.py",
-                    "docs/enterprise-study-v1.md")
+                    "docs/enterprise-study-v1.md", "docs/enterprise-study-v1.1.md")
     manifest = {
         "version": VERSION, "as_of": benchmark["as_of"], "seed": SEED, "mode": "offline-local-hash-extractive",
         "assets_sha256_lf": {path.name: expected for path, expected in ASSETS.items()},
@@ -51,6 +51,8 @@ def freeze(folder, benchmark, selected):
         "candidate_held_out_executions": 0, "provider_calls": 0, "policy": POLICY_VERSION,
         "role_mapping": ROLES_CONFIG["roles"], "synthetic_principals": ROLES, "top_k": TOP_K,
         "configurations": CONFIGURATIONS, "backend": "Chroma cosine HNSW, SHA256 signed tokens, 256 dimensions",
+        "treatment_versions": {"B0": "unrestricted-extract-1.0", "B1": "authorized-extract-1.0",
+                               "B2": "authorized-coverage-1.1", "B3": "authorized-coverage-verify-1.1"},
         "global_candidates": 5*TOP_K, "per_authority_candidates": 3*TOP_K, "warmup": WARMUP.question,
         "python": platform.python_version(), "os": platform.platform(),
         "packages": {k: metadata.version(k) for k in ("chromadb", "numpy", "pydantic", "fastapi")},
