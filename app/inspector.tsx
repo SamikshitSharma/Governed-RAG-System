@@ -1,14 +1,15 @@
 import { Check, ChevronDown, Circle, Clock3, Minus, X } from "lucide-react";
+import { useEffect } from "react";
 import type { QueryResult } from "./workspace";
 import { execution, inference, label } from "./workspace";
+import { stages, stageStatus, type Stage } from "./evidence-path";
 
-const stages = [
-  ["identity", "Identity", ""], ["authorization", "Authorization", ""], ["retrieval", "Scoped retrieval", "retrieval"],
-  ["assessment", "Evidence sufficiency", "assessment"], ["conflict", "Source validity and conflicts", ""],
-  ["generation", "Generation", "generation"], ["verification", "Material-claim verification", "verification"], ["release", "Final release", ""],
-] as const;
-
-export default function Inspector({ result, pending, details }: { result: QueryResult | null; pending: boolean; details: boolean }) {
+export default function Inspector({ result, pending, details, focusStage }: {
+  result: QueryResult | null; pending: boolean; details: boolean; focusStage: Stage | null;
+}) {
+  useEffect(() => {
+    if (focusStage && result) document.getElementById("trace-stage-" + focusStage)?.focus();
+  }, [focusStage, result]);
   if (!result) return <section className="surface inspector"><h2>Query lifecycle</h2>
     <p role="status" className="muted">{pending ? "A query is processing. Stage outcomes will be available once the server records its decision." :
       "Run a query in the Knowledge Assistant to see its recorded lifecycle."}</p></section>;
@@ -19,17 +20,15 @@ export default function Inspector({ result, pending, details }: { result: QueryR
       <div className="section-heading"><h2 id="lifecycle-heading">Query lifecycle</h2><span className={"badge " + terminal.decision}>{terminal.decision.toUpperCase()}</span></div>
       <p className="query-caption">{result.question}</p>
       <ol className="timeline">
-        {stages.map(([id, name, time], index) => {
-          const status = id === "assessment" && governance.evidence_status === "uncertain" ? "uncertain" :
-            id === "verification" && governance.verification_status === "uncertain" ? "uncertain" :
-            governance.lifecycle[id] ?? "unavailable";
+        {stages.map(([id, name, time]) => {
+          const status = stageStatus(governance, id);
           const Icon = status === "passed" ? Check : status === "failed" ? X : status === "skipped" ? Minus : Circle;
           const duration = details && time ? governance.timings_ms[time] : undefined;
           const displayTime = typeof duration === "number" ? duration.toFixed(1) + " ms" : null;
           const row = <><strong>{name}</strong><span className="stage-duration technical">{displayTime}</span>
             <span className={"badge " + status}><Icon size={14}/>{label(status)}</span></>;
-          return <li key={id}>
-            <span className="stage-number technical">{String(index + 1).padStart(2,"0")}</span>
+          return <li key={id} id={"trace-stage-" + id} tabIndex={-1} className={id === focusStage ? "selected-stage" : undefined}>
+            <span className="stage-number" aria-hidden="true"><Icon size={16}/></span>
             {details ? <details className="stage-detail">
               <summary>{row}<ChevronDown size={14} aria-hidden="true"/></summary>
               <dl>

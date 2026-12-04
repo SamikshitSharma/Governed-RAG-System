@@ -236,7 +236,8 @@ export default function CatalogPanel({ send, admin, history, generation, onMutat
     <Message text={error} error/>
     {!latest && !error && <p role="status" className="table-state">Loading authorized documents…</p>}
     {latest && visible.length === 0 && <p className="table-state">{docs.length ? "No documents match your filters." : "No documents are available to your role."}</p>}
-    <div id="selected-document" ref={detailsRegion} tabIndex={-1}>
+    <div className="archive-workspace">
+    <div id="selected-document" className="archive-selection" ref={detailsRegion} tabIndex={-1} aria-label="Selected document">
       {record && <>
         <DocumentDetails key={record.version_id} record={record} history={history} send={send}/>
         {admin && <div className="action-group document-actions">
@@ -245,6 +246,7 @@ export default function CatalogPanel({ send, admin, history, generation, onMutat
             onClick={() => { setFeedback(""); setEdit({operation, record}); }}>{operationLabels[operation]}</button>)}
         </div>}
       </>}
+      {!record && !!visible.length && <p className="archive-empty">Select a document to inspect its version and effective dates.</p>}
     </div>
     {!!visible.length && <div className="archive-index" role="region" aria-label="Authorized document inventory">
       <div className="archive-columns technical" aria-hidden="true">
@@ -268,6 +270,7 @@ export default function CatalogPanel({ send, admin, history, generation, onMutat
           </dl>
         </li>)}</ul>
     </div>}
+    </div>
     {edit && <MutationDialog edit={edit} send={send} close={() => setEdit(null)}
       complete={state => { setEdit(null); setFeedback(state === "deleted" ? "Document removed from active retrieval." :
         "The new version is active."); refresh(); onMutation(); requestAnimationFrame(() => tableHeading.current?.focus()); }}

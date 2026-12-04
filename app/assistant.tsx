@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent, MouseEvent } from "react";
 import { corpusName, decisionReasons, execution, inference, label, readJson, readQuery, RequestError } from "./workspace";
 import type { Citation, QueryResult, Send, System } from "./workspace";
+import EvidencePath, { type Stage } from "./evidence-path";
 
 const examples = [
   "What is the visitor booking lead time?",
@@ -114,7 +115,7 @@ function Release({ result, canInspect, visible, send, inspect }: {
 
 export default function Assistant({ send, system, result, onResult, onPending, inspect, catalogEpoch, visible, role }: {
   send: Send; system: System | null; result: QueryResult | null; onResult: (value: QueryResult | null) => void;
-  onPending: (value: boolean) => void; inspect: () => void; catalogEpoch: number; visible: boolean; role: string;
+  onPending: (value: boolean) => void; inspect: (stage?: Stage) => void; catalogEpoch: number; visible: boolean; role: string;
 }) {
   const [question, setQuestion] = useState("");
   const [confirmed, setConfirmed] = useState(false);
@@ -199,20 +200,21 @@ export default function Assistant({ send, system, result, onResult, onPending, i
             <button className="primary" disabled={pending || !question.trim() || !system}>{pending ? "Processing…" : "Run governed query"}<ArrowRight size={17}/></button>
           </div>
         </form>
-      </section>
-      <aside className="assistant-aside" aria-label="Query context">
-        <section className="context">
-          <h2>Retrieval context</h2>
-          <dl><dt>Authenticated role</dt><dd>{label(role)}</dd>
-            <dt>Configured inference</dt><dd>{system ? inference(system.configured_inference) : "Unavailable"}</dd></dl>
-          {system?.corpus.startsWith("alder-circuit") && <p className="muted">{corpusName(system.corpus)} is a fictional corpus.</p>}
-        </section>
         {!result && !pending && system?.corpus === "alder-circuit-enterprise-v2.0.0" && <section className="examples">
           <h3>Try a question</h3>
           {examples.map(example => <button type="button" key={example} onClick={() => { setQuestion(example); input.current?.focus(); }}>
             <span>{example}</span><ArrowRight size={15}/>
           </button>)}
         </section>}
+      </section>
+      <aside className="assistant-aside" aria-label="Query context">
+        <EvidencePath governance={result?.terminal.governance} inspect={inspect}/>
+        <section className="context">
+          <h2>Retrieval context</h2>
+          <dl><dt>Authenticated role</dt><dd>{label(role)}</dd>
+            <dt>Configured inference</dt><dd>{system ? inference(system.configured_inference) : "Unavailable"}</dd></dl>
+          {system?.corpus.startsWith("alder-circuit") && <p className="muted">{corpusName(system.corpus)} is a fictional corpus.</p>}
+        </section>
       </aside>
     </div>
     {pending && <div className="result-placeholder pending-state" role="status"><Clock3 size={19}/>

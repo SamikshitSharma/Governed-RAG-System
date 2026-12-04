@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, ArrowRight, LogOut, Menu, X } from "lucide-react";
+import { Activity, ArrowRight, BookOpen, Database, FlaskConical, GitBranch, LogOut, Menu, Settings2, ShieldCheck, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import Assistant from "./assistant";
@@ -8,9 +8,10 @@ import CatalogPanel, { AuditPanel } from "./catalog-panel";
 import Inspector from "./inspector";
 import LegacyAdmin from "./legacy-admin";
 import ResearchPanel from "./research-panel";
-import ProvenanceMark, { academicTitle } from "./provenance-mark";
+import { academicTitle } from "./provenance-mark";
 import { corpusName, inference, label, readJson } from "./workspace";
 import type { QueryResult, Research, Send, System } from "./workspace";
+import type { Stage } from "./evidence-path";
 
 type Identity = { role: string; subject?: string; can_revoke?: boolean };
 type Session = Identity & { token: string; epoch: number };
@@ -18,23 +19,23 @@ type Health = "Checking" | "Online" | "Unavailable";
 type Theme = "system" | "light" | "dark";
 
 const navigation = [
-  { id: "assistant", name: "Knowledge Assistant" },
-  { id: "inspector", name: "Governance Inspector" },
-  { id: "knowledge", name: "Knowledge Base" },
-  { id: "audit", name: "Administrative Audit", capability: "mutation_audit_access" },
-  { id: "research", name: "Research Laboratory", capability: "research_access" },
-  { id: "system", name: "System & account" },
+  { id: "assistant", name: "Knowledge Assistant", icon: BookOpen },
+  { id: "inspector", name: "Governance Inspector", icon: GitBranch },
+  { id: "knowledge", name: "Knowledge Base", icon: Database },
+  { id: "audit", name: "Administrative Audit", capability: "mutation_audit_access", icon: ShieldCheck },
+  { id: "research", name: "Research Laboratory", capability: "research_access", icon: FlaskConical },
+  { id: "system", name: "System & account", icon: Settings2 },
 ] as const;
 
 type View = typeof navigation[number]["id"];
 
-function Masthead({ health, theme, changeTheme, children, account }: {
+function Masthead({ health, theme, changeTheme, account }: {
   health: Health; theme: Theme; changeTheme: (theme: Theme) => void;
-  children?: ReactNode; account?: ReactNode;
+  account?: ReactNode;
 }) {
   return <header className="masthead">
     <div className="masthead-line frame">
-      <div className="brand"><ProvenanceMark className="brand-mark"/><span>Governed RAG</span></div>
+      <div className="brand"><span className="signal-mark" aria-hidden="true"><i/><i/><i/></span><span>Governed RAG</span></div>
       <div className="top-actions">
         <span className={"connection " + health.toLowerCase()}><Activity size={15} aria-hidden="true"/>
           <span>Local API · {health}</span></span>
@@ -46,7 +47,6 @@ function Masthead({ health, theme, changeTheme, children, account }: {
         {account}
       </div>
     </div>
-    {children}
   </header>;
 }
 
@@ -131,6 +131,7 @@ function Workspace({ session, health, theme, changeTheme, endSession, revokeSess
 }) {
   const sessionControl = useRef<AbortController | null>(null);
   const [view, setView] = useState<View>("assistant");
+  const [focusStage, setFocusStage] = useState<Stage | null>(null);
   const [menu, setMenu] = useState(false);
   const [system, setSystem] = useState<System | null>(null);
   const [systemError, setSystemError] = useState(false);
@@ -189,10 +190,11 @@ function Workspace({ session, health, theme, changeTheme, endSession, revokeSess
     return () => { ctrl.abort(); window.clearInterval(interval); window.removeEventListener("focus", check); };
   }, [send, revision]);
 
-  function open(next: View) {
+  function open(next: View, stage: Stage | null = null) {
     setView(next);
+    setFocusStage(stage);
     setMenu(false);
-    requestAnimationFrame(() => title.current?.focus());
+    if (!stage) requestAnimationFrame(() => title.current?.focus());
   }
 
   function signOut() {
@@ -219,7 +221,7 @@ function Workspace({ session, health, theme, changeTheme, endSession, revokeSess
     <Masthead health={health} theme={theme} changeTheme={changeTheme} account={<div className="account-controls">
       <span className="account-role" title={session.subject}>{label(session.role)}</span>
       <button className="icon-button" type="button" title="Sign out" aria-label="Sign out" onClick={signOut}><LogOut size={17}/></button>
-    </div>}>
+    </div>}/>
       <div className="nav-line" onKeyDown={event => {
         if (event.key === "Escape" && menu) { setMenu(false); menuTrigger.current?.focus(); }
       }}>
@@ -229,12 +231,11 @@ function Workspace({ session, health, theme, changeTheme, endSession, revokeSess
             {menu ? <X size={17}/> : <Menu size={17}/>} Workspace menu
           </button>
           <nav id="workspace-nav" aria-label="Workspace" className={menu ? "workspace-nav open" : "workspace-nav"}>
-            {visible.map(({id, name}) => <button type="button" key={id}
-              aria-current={route.id === id ? "page" : undefined} onClick={() => open(id)}>{name}</button>)}
+            {visible.map(({id, name, icon: Icon}) => <button type="button" key={id}
+              aria-current={route.id === id ? "page" : undefined} onClick={() => open(id)}><Icon size={17} aria-hidden="true"/>{name}</button>)}
           </nav>
         </div>
       </div>
-    </Masthead>
     <main id="main-content" className="main-content" tabIndex={-1}>
       <header className="page-heading">
         <h1 tabIndex={-1} ref={title}>{route.name}</h1>
@@ -244,9 +245,9 @@ function Workspace({ session, health, theme, changeTheme, endSession, revokeSess
         <button className="secondary" onClick={() => setRevision(value => value + 1)}>Retry</button></div>}
       <div hidden={route.id !== "assistant"}>
         <Assistant send={send} system={system} result={result} onResult={publish} visible={route.id === "assistant"} role={session.role}
-          onPending={setQueryPending} inspect={() => open("inspector")} catalogEpoch={catalogEpoch}/>
+          onPending={setQueryPending} inspect={stage => open("inspector", stage ?? null)} catalogEpoch={catalogEpoch}/>
       </div>
-      {route.id === "inspector" && <Inspector result={result} pending={queryPending} details={Boolean(system?.inspect_details)}/>}
+      {route.id === "inspector" && <Inspector result={result} pending={queryPending} details={Boolean(system?.inspect_details)} focusStage={focusStage}/>}
       {route.id === "knowledge" && (system?.catalog ?
         <CatalogPanel send={send} admin={system.admin} history={Boolean(system.history_access)}
           generation={system.catalog_generation} onMutation={catalogChanged}/> :
@@ -336,12 +337,11 @@ export default function Home() {
       <Masthead health={health} theme={theme} changeTheme={changeTheme}/>
       <main className="signin-layout frame" id="main-content" tabIndex={-1}>
         <header className="signin-intro">
-          <p className="technical atelier-name">The Evidence Atelier</p>
           <h1>Knowledge,<br className="display-break"/> with provenance.</h1>
           <p>Ask a question of the knowledge your role can access. Read grounded answers with their sources, or see why a decision was withheld.</p>
         </header>
         <section className="sign-in">
-          <ProvenanceMark className="signin-seal"/>
+          <span className="signal-mark" aria-hidden="true"><i/><i/><i/></span>
           <h2>Sign in</h2><p className="muted">Use the local access token issued for your role.</p>
           <form onSubmit={signIn} className="form-stack">
             <label htmlFor="access-token">Access token</label>
@@ -351,8 +351,8 @@ export default function Home() {
           {notice && <p className="notice" role="status">{notice}</p>}
         </section>
         <figure className="provenance-figure">
-          <ProvenanceMark className="provenance-study"/>
-          <figcaption><span>Authorized sources</span><span>Grounded answers</span><span>Controlled release</span></figcaption>
+          <div className="signal-field" aria-hidden="true"><i/><i/><i/><i/><i/></div>
+          <figcaption><span>Identity</span><span>Evidence</span><span>Verified release</span></figcaption>
         </figure>
         <footer className="project-credit"><span>Alder Circuit · Fictional dataset</span><span>{academicTitle}</span></footer>
       </main>

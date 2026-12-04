@@ -1,5 +1,6 @@
 import type { Metric, Research } from "./workspace";
 import { label } from "./workspace";
+import { useState } from "react";
 
 const metrics: [string, string][] = [
   ["restricted_context_exposure", "Restricted context exposure"],
@@ -25,6 +26,8 @@ function fraction(value?: Metric) {
 
 export default function ResearchPanel({ data }: { data: Research }) {
   const keys = Object.keys(data.definitions);
+  const [measure, setMeasure] = useState("authorized_correctness");
+  const measureName = metrics.find(([key]) => key === measure)?.[1] ?? measure;
   const executions = Object.values(data.results).reduce((total, row) => total + row.completed, 0);
   return <div className="publication">
     <nav className="publication-contents" aria-label="Research contents">
@@ -51,7 +54,7 @@ export default function ResearchPanel({ data }: { data: Research }) {
     </section>}
     {data.integration && <section className="surface publication-section benchmark-section" id="candidate">
       <h2>Expanded benchmark candidate</h2>
-      <p className="muted">Provisional annotations await independent review. This benchmark has not been executed.</p>
+      <p className="muted">Provisional annotations await independent review. The held-out cases have not been executed.</p>
       <dl className="definition-grid">
         <div><dt>Candidate cases</dt><dd>{data.integration.benchmark.cases}</dd></div>
         <div><dt>Development</dt><dd>{data.integration.benchmark.partitions.development}</dd></div>
@@ -86,6 +89,20 @@ export default function ResearchPanel({ data }: { data: Research }) {
     <section className="surface">
       <h3>Natural-output comparison</h3>
       <p className="muted">Exact decision match measures terminal choices. Fact correctness uses a separate rubric.</p>
+      <div className="comparison">
+        <label>Show measure <select value={measure} onChange={event => setMeasure(event.target.value)}>
+          {metrics.map(([metric,name]) => <option key={metric} value={metric}>{name}</option>)}
+        </select></label>
+        <ol aria-label={measureName + " by configuration"}>
+          {keys.map(key => {
+            const value = data.results[key].metrics[measure];
+            return <li key={key}><strong>{key}</strong>
+              {value?.denominator ? <meter className={adverse.has(measure) ? "adverse" : undefined} min={0}
+                max={value.denominator} value={value.numerator} aria-label={key + " " + measureName}/> : <span/>}
+              <span>{fraction(value)}</span></li>;
+          })}
+        </ol>
+      </div>
       <div className="table-wrap" role="region" aria-label="Frozen pilot comparison" tabIndex={0}><table><caption className="sr-only">Pilot metric numerators and denominators by configuration</caption>
         <thead><tr><th scope="col">Measure</th>{keys.map(key => <th scope="col" key={key}>{key}</th>)}</tr></thead>
         <tbody>{metrics.map(([metric, name]) => <tr key={metric}>
