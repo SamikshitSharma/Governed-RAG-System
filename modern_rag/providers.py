@@ -51,6 +51,10 @@ class Unavailable(RuntimeError):
     """Safe provider or budget failure with no response body."""
 
 
+class DispatchExpired(Unavailable):
+    """The wall-clock gate closed before the SDK request was admitted."""
+
+
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -73,12 +77,15 @@ MODELS = {
 
 class Ledger:
     def __init__(self, file: Path, limits: dict[str, tuple[int, int]], operation="op07"):
-        if operation not in {"op07", "op08"}:
+        if operation not in {"op07", "op08", "completion-v1"}:
             raise ValueError("Unknown ledger operation.")
         self.file = file
         self.limits = limits
         self.operation = operation
-        with closing(sqlite3.connect(file, timeout=5)) as conn, conn:
+        if operation == "completion-v1":
+            # Admission validated the existing ledger. Never initialize new accounting here.
+            return
+        with self.connection() as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("""CREATE TABLE IF NOT EXISTS calls (
                 id INTEGER PRIMARY KEY, provider TEXT NOT NULL, model TEXT NOT NULL,
@@ -91,12 +98,17 @@ class Ledger:
             if "operation" not in cols:
                 conn.execute("ALTER TABLE calls ADD COLUMN operation TEXT NOT NULL DEFAULT 'op07'")
 
+    def connection(self):
+        if self.operation == "completion-v1":
+            return closing(sqlite3.connect(self.file.as_uri() + "?mode=rw", uri=True, timeout=5))
+        return closing(sqlite3.connect(self.file, timeout=5))
+
     def reserve(self, model: Model, phase: str, scope: str, input_limit: int, output_limit: int) -> int:
         if input_limit < 1 or output_limit < 0 or scope not in {"interactive", "development", "experiment"}:
             raise Unavailable("Invalid request budget.")
         max_count, max_nanos = self.limits.get(model.provider, (0, 0))
         estimated = input_limit * model.input_rate + output_limit * model.output_rate
-        with closing(sqlite3.connect(self.file, timeout=5)) as conn, conn:
+        with self.connection() as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             count, total = conn.execute(
                 "SELECT COUNT(*), COALESCE(SUM(charged), 0) FROM calls WHERE provider=? AND operation=?",
@@ -106,6 +118,19 @@ class Ledger:
                                     (model.provider,)).fetchone()[0]
             if count >= max_count or total + estimated > max_nanos or lifetime + estimated > 4_000_000_000:
                 raise Unavailable("Provider allocation exhausted.")
+            if self.operation == "completion-v1":
+                phases = {EMBED: {"query_embedding"}, GENERATE: {"assessment", "generation"},
+                          VERIFY: {"verification", "repair_verification"}}
+                if (phase not in phases.get(model.name, set()) or model != MODELS[model.name]
+                        or scope != "interactive" or input_limit > (1128 if model.name == EMBED else MAX_INPUT)
+                        or output_limit != (0 if model.name == EMBED else MAX_OUTPUT)):
+                    raise Unavailable("Request outside the engineering replay envelope.")
+                per_phase = conn.execute("SELECT COUNT(*) FROM calls WHERE operation=? AND phase=?",
+                                         (self.operation, phase)).fetchone()[0]
+                # At most three of each phase. Together with the bounds above this
+                # limits gross reserved tokens, even after a short call is reconciled.
+                if per_phase >= 3:
+                    raise Unavailable("Engineering replay phase exhausted.")
             return conn.execute(
                 "INSERT INTO calls(provider, model, phase, scope, estimated, charged, result, operation)"
                 " VALUES (?,?,?,?,?,?,?,?)",
@@ -115,7 +140,7 @@ class Ledger:
     def complete(self, call_id: int, model: Model, incoming, outgoing, result: str) -> dict:
         known = all(type(value) is int and value >= 0 for value in (incoming, outgoing))
         cost = incoming * model.input_rate + outgoing * model.output_rate if known else None
-        with closing(sqlite3.connect(self.file, timeout=5)) as conn, conn:
+        with self.connection() as conn, conn:
             charged = conn.execute(
                 "UPDATE calls SET charged=COALESCE(?,charged), input_tokens=?, output_tokens=?,"
                 " result=? WHERE id=? AND result='reserved' AND operation=? RETURNING charged",
@@ -187,11 +212,18 @@ class Provider:
     def deadline_expired(self) -> bool:
         return self.deadline is not None and perf_counter() >= self.deadline
 
+    def _before_send(self, deadline):
+        if perf_counter() >= deadline:
+            raise DispatchExpired("Provider dispatch deadline expired.")
+
     def _call(self, model: Model, phase: str, payload_size: int, max_output: int, invoke):
         # UTF-8 bytes plus protocol headroom intentionally overestimate token count.
         bound = payload_size + 768
         if bound > MAX_INPUT:
             raise Unavailable("Provider payload exceeds stage budget.")
+        deadline = perf_counter() + STAGE_WALL_SECONDS
+        if self.deadline is not None:
+            deadline = min(deadline, self.deadline)
         if self.deadline_expired() or not _TRANSPORT_SLOTS.acquire(blocking=False):
             raise Unavailable("Provider execution window unavailable.")
         try:
@@ -202,7 +234,7 @@ class Provider:
             measured = {}
             start = perf_counter()
             try:
-                future = _TRANSPORT.submit(invoke, key, measured)
+                future = _TRANSPORT.submit(invoke, key, measured, lambda: self._before_send(deadline))
             except BaseException:
                 self.usage.append(self.ledger.complete(call_id, model, None, None, "submit-failure"))
                 raise
@@ -212,12 +244,14 @@ class Provider:
         future.add_done_callback(lambda _: _TRANSPORT_SLOTS.release())
         status, incoming, outgoing = "transport-failure", None, None
         try:
-            allowance = (min(STAGE_WALL_SECONDS, self.deadline - perf_counter())
-                         if self.deadline is not None else STAGE_WALL_SECONDS)
-            result, incoming, outgoing, complete = future.result(timeout=max(0, allowance))
+            result, incoming, outgoing, complete = future.result(timeout=max(0, deadline - perf_counter()))
             status = "complete" if complete else "incomplete"
-        except CallTimeout:
-            if not future.done():
+            if perf_counter() >= deadline:
+                status = "deadline"
+        except DispatchExpired:
+            status, incoming, outgoing = "expired-before-send", 0, 0
+        except CallTimeout as exc:
+            if not future.done() or future.exception() is not exc:
                 future.cancel()
                 status = "deadline"
         except Exception:
@@ -239,13 +273,14 @@ class Provider:
                 or any(not text.strip() or len(text.encode()) > 2048 for text in texts)):
             raise Unavailable("Embedding batch outside configured limits.")
 
-        def invoke(key, measured):
+        def invoke(key, measured, before_send):
             t = perf_counter()
             from openai import OpenAI
 
             with OpenAI(api_key=key, base_url="https://api.openai.com/v1", max_retries=0, timeout=12,
                         http_client=httpx.Client(trust_env=False, timeout=12)) as client:
                 measured["client_setup_ms"] = round((perf_counter() - t) * 1000, 2)
+                before_send()
                 t = perf_counter()
                 result = client.embeddings.create(model=EMBED, input=texts, dimensions=DIMENSIONS,
                                                   encoding_format="float")
@@ -262,7 +297,7 @@ class Provider:
         shape = _schema(schema)
         size = len((instruction + prompt + json.dumps(shape)).encode())
 
-        def invoke(key, measured):
+        def invoke(key, measured, before_send):
             t = perf_counter()
             if model.provider == "openai":
                 from openai import OpenAI
@@ -270,6 +305,7 @@ class Provider:
                 with OpenAI(api_key=key, base_url="https://api.openai.com/v1", max_retries=0, timeout=12,
                             http_client=httpx.Client(trust_env=False, timeout=12)) as client:
                     measured["client_setup_ms"] = round((perf_counter() - t) * 1000, 2)
+                    before_send()
                     t = perf_counter()
                     result = client.responses.create(
                         model=model_id, instructions=instruction, input=prompt, tools=[], store=False,
@@ -287,6 +323,7 @@ class Provider:
             with Anthropic(api_key=key, base_url="https://api.anthropic.com", max_retries=0, timeout=12,
                            http_client=DefaultHttpxClient(trust_env=False, timeout=12)) as client:
                 measured["client_setup_ms"] = round((perf_counter() - t) * 1000, 2)
+                before_send()
                 t = perf_counter()
                 result = client.messages.create(
                     model=model_id, system=instruction, messages=[{"role": "user", "content": prompt}],

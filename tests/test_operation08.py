@@ -263,29 +263,37 @@ class CorpusAndHostingTests(unittest.TestCase):
         self.assertTrue(any(chunk.metadata.doc_id==result["document_id"] and key not in after.learned
                             for key,chunk in after.chunks.items()))
 
-    def test_new_hosted_question_requires_research_grant_and_confirmation(self):
+    def test_hosted_question_requires_exact_role_fixture_grant_and_confirmation(self):
         from enterprise import runtime
+        from enterprise.corpus import INTEGRATION_PATH
         from models import DecisionType
+        import json
         self.synthetic_index()
-        q = "Could you tell me when a stalled build must time out under our test policy?"
+        q = json.loads(INTEGRATION_PATH.read_bytes())["cases"][0]["query"]
+        engineer = self.make("engineering", research=True)
         response = type("Response", (), {"pipeline_stages":{"release": {}}})()
         with patch("enterprise.catalog.DATABASE",self.file), patch("enterprise.runtime.enabled",return_value=True),              patch("enterprise.runtime.ResearchProvider",return_value=object()) as provider,              patch("enterprise.runtime.run",return_value=response) as run:
             out, _ = runtime.execute(q,self.public,synthetic_confirmed=True)
             self.assertNotEqual(out.final_decision,DecisionType.ANSWER)
             runtime.execute(q,self.admin,synthetic_confirmed=False)
-            provider.assert_not_called()
             runtime.execute(q,self.admin,synthetic_confirmed=True)
+            runtime.execute(q,engineer,synthetic_confirmed=False)
+            runtime.execute(q+" extra",engineer,synthetic_confirmed=True)
+            provider.assert_not_called()
+            runtime.execute(q,engineer,synthetic_confirmed=True)
             provider.assert_called_once()
             self.assertEqual(run.call_args.args[0],q)
-            self.assertEqual(run.call_args.args[2],"admin")
+            self.assertEqual(run.call_args.args[2],"engineering")
 
     def test_missing_dense_record_selects_independent_local_fallback(self):
         from enterprise.runtime import execute
         self.synthetic_index()
         self.catalog.mutate(self.admin,"create","local-only",source=replace(SOURCE,filename="temporary-fallback-fixture.txt"))
         with patch("enterprise.catalog.DATABASE",self.file), patch("enterprise.runtime.enabled",return_value=True),              patch("enterprise.runtime.ResearchProvider") as provider:
-            ans,_ = execute("What is the handover period?",self.admin,synthetic_confirmed=True)
+            with patch("enterprise.runtime.pilot_case",return_value="L1"):
+                ans,_ = execute("What is the handover period?",self.admin,synthetic_confirmed=True)
         provider.assert_not_called()
+        self.assertEqual(ans.pipeline_stages["release"]["fallback_reason"],"active-view-includes-local-only-evidence")
         self.assertEqual(ans.pipeline_stages["release"]["verification_backend"],"local-exact")
         self.assertIn("3 days",ans.response_text)
 

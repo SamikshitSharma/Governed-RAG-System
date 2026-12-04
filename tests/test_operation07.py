@@ -107,8 +107,9 @@ class Operation07Tests(unittest.TestCase):
         provider = Provider(ledger, "development", key_reader=lambda _: "test-key")
         release, finished = Event(), Event()
 
-        def late(key, timings):
+        def late(key, timings, before_send):
             try:
+                before_send()
                 release.wait(10)
                 return "late draft", 1, 1, True
             finally:

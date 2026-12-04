@@ -208,6 +208,7 @@ def run(question, subject, role, index, provider, fallback, *, as_of=None, audit
     answer, generator, verifier = None, None, None
     repairs = 0
     assessment_status, conflict_status = "not_run", "not_run"
+    active_stage = "retrieval"
     try:
         t = perf_counter()
         result = index.retrieve(question, role, provider.embed)
@@ -221,6 +222,7 @@ def run(question, subject, role, index, provider, fallback, *, as_of=None, audit
             stages["authorization"] = "failed"
             reason = "authorization_denied"
         elif chunks:
+            active_stage = "assessment"
             t = perf_counter()
             documents, evidence = _evidence(chunks, as_of)
             local = LocalEvidenceAssessor(as_of).assess(question, tuple(documents))
@@ -243,6 +245,7 @@ def run(question, subject, role, index, provider, fallback, *, as_of=None, audit
             stages["assessment"] = "passed" if admitted else "failed"
             stages["conflict"] = "failed" if conflict_status == "unresolved" else "passed"
             if admitted:
+                active_stage = "generation"
                 t = perf_counter()
                 generator = GENERATE
                 draft = provider.structured(
@@ -253,6 +256,7 @@ def run(question, subject, role, index, provider, fallback, *, as_of=None, audit
                 )
                 timings["generation"] = round((perf_counter() - t) * 1000, 2)
                 stages["generation"] = "passed"
+                active_stage = "verification"
                 t = perf_counter()
                 claims = draft.claims
                 if draft.uncertain:
@@ -285,6 +289,8 @@ def run(question, subject, role, index, provider, fallback, *, as_of=None, audit
                         answer = GeneratedAnswer("\n".join(rendered), GENERATE, 0, 0, 0, 0, ids)
                         stages["release"] = "passed"
     except (Unavailable, OSError, ValueError, sqlite3.Error):
+        stages[active_stage] = "failed"
+        timings[active_stage] = round((perf_counter() - t) * 1000, 2)
         if fallback is not None:
             hosted_ms = round((perf_counter() - started) * 1000, 2)
             if getattr(provider, "calls", None) is not None:

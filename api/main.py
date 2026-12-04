@@ -20,6 +20,7 @@ from api import research
 from enterprise import api as enterprise_api
 from experiments.corpus import DATA as SYNTHETIC_DATA, SyntheticStore, corpus_chunks, demo_active, read, validate_index
 from enterprise.catalog import Catalog, active as enterprise_active
+from enterprise.hosting import enabled as enterprise_hosted_enabled
 from answer_generator import AnswerGenerator
 from modern_rag import runtime as modern
 from api.auth import Authenticated, Principal
@@ -59,6 +60,9 @@ def _initialize_vector_store() -> None:
         raise RuntimeError("Use Operation 07 semantic mode for metered provider embeddings.")
     if enterprise_active():
         Catalog().initialize()
+        if enterprise_hosted_enabled():
+            from modern_rag.providers import prewarm_sdks
+            _log_json({"event": "enterprise_hosted_sdk_startup", **prewarm_sdks()})
         return
     if modern.active():
         modern.index()
@@ -195,7 +199,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             "service": "governed-rag-api",
         }
     )
-    if RELEASE_MODE:
+    if RELEASE_MODE or enterprise_active() and enterprise_hosted_enabled():
         await run_in_threadpool(_initialize_vector_store)
     else:
         _vector_store_ready_task = asyncio.create_task(run_in_threadpool(_initialize_vector_store))

@@ -38,7 +38,8 @@ def configure() -> None:
         raise RuntimeError("Only local retrieval is supported.")
     forbidden = ("OP07_MODE", "OP07_APPROVED", "OP08_APPROVED", "OPENAI_API_KEY",
                  "ANTHROPIC_API_KEY", "OP07_OPENAI_KEY_FILE", "OP07_ANTHROPIC_KEY_FILE",
-                 "GOVERNED_RAG_IDENTITY_FILE", "GOVERNED_RAG_RESEARCH_DIR")
+                 "GOVERNED_RAG_IDENTITY_FILE", "GOVERNED_RAG_RESEARCH_DIR",
+                 "GOVERNED_RAG_COMPLETION_APPROVAL_SHA256")
     if any(os.environ.get(name) for name in forbidden):
         raise RuntimeError("Unsupported hosted, legacy identity or research settings.")
     os.environ["GOVERNED_RAG_RELEASE"] = "1"
