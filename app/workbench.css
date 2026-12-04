@@ -75,7 +75,10 @@
 .result-placeholder { background:var(--raised); padding:14px; border:1px solid var(--line); }
 .catalog .table-filters,.audit-ledger .audit-filter { background:var(--raised); padding:12px; }
 .archive-index { border:1px solid var(--line); }
-.archive-columns { background:var(--rail); color:var(--rail-ink); padding-block:10px; }
+.archive-columns {
+  background:var(--rail); color:var(--rail-ink); padding-block:10px;
+  font-family:var(--font-sans),system-ui,sans-serif; font-weight:600; overflow-wrap:normal;
+}
 .archive-list > li:nth-child(even) { background:var(--canvas); }
 .archive-list > li.selected { background:var(--accent-soft); }
 .document-detail { border:1px solid var(--line); border-left:4px solid var(--accent); }
