@@ -109,8 +109,10 @@ async function test() {
     await signIn("auditor");
     await menu("Research Laboratory").click();
     await page.getByRole("heading", {name:"Research Laboratory",exact:true}).waitFor();
-    await waitForText("Exact decision match");
-    assert.match(await page.getByRole("row").filter({hasText:"Exact decision match"}).innerText(), /39\/40/);
+    const comparison = page.getByRole("region",{name:"Frozen pilot comparison"});
+    const decisionMatch = comparison.getByRole("row").filter({hasText:"Exact decision match"});
+    await decisionMatch.waitFor();
+    assert.match(await decisionMatch.innerText(), /39\/40/);
     assert.match(await page.locator("main").innerText(), /B2 and B3 produced identical natural decisions, answers and citations/);
     assert.match(await page.locator("main").innerText(), /Future-effective parking capacity/);
     assert.equal((await context.request.get(origin + "/api/research-summary", {headers:{Authorization:"Bearer " + token("public")}})).status(), 403);
