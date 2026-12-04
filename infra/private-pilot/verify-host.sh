@@ -11,8 +11,9 @@ for file in release-state.json catalog-v1.sqlite provider-ledger.sqlite research
     test -f "$RAG_STATE_DIR/$file" && test ! -L "$RAG_STATE_DIR/$file" || exit 1
 done
 check_image() {
-    [ "$(docker image inspect --format '{{.Id}}' "$1")" = "$2" ]
+    image_id=$(docker image inspect --format '{{.Id}}' "$1")
+    [ "$image_id" = "$2" ] || { [ -n "$3" ] && [ "$image_id" = "$3" ]; }
 }
-check_image "${RAG_API_IMAGE:?}" "${RAG_API_ID:?}"
-check_image "${RAG_UI_IMAGE:?}" "${RAG_UI_ID:?}"
-check_image "${RAG_EDGE_IMAGE:?}" "${RAG_EDGE_ID:?}"
+check_image "${RAG_API_IMAGE:?}" "${RAG_API_ID:?}" "${RAG_API_CONFIG_ID:-}"
+check_image "${RAG_UI_IMAGE:?}" "${RAG_UI_ID:?}" "${RAG_UI_CONFIG_ID:-}"
+check_image "${RAG_EDGE_IMAGE:?}" "${RAG_EDGE_ID:?}" "${RAG_EDGE_CONFIG_ID:-}"
