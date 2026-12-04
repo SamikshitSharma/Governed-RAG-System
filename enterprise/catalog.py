@@ -364,7 +364,9 @@ class Catalog:
                 else:
                     if action == "reclassify":
                         source = Source(prior["filename"], prior["title"], authority, prior["scope"],
-                                        prior["effective"], prior["expires"], prior["content"])
+                                        prior["effective"], prior["expires"], prior["content"],
+                                        series=prior["series"], source_version=prior["source_version"],
+                                        supersedes_source_version=prior["supersedes_source_version"])
                     if not source or source.provenance == APPROVED_PROVENANCE:
                         raise Rejected(422, "operator-local-source-required")
                     target = self.insert_version(db, doc, source, actor.subject, predecessor=version)
