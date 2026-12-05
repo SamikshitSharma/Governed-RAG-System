@@ -26,7 +26,7 @@ Compare each image's immutable image ID, archive hash, SBOM and advisory results
 
 ## Prepare the future pilot
 
-1. Verify student credit, spending limit, exact region, current capacity and USD 8 envelope. Record the deadlines and owner before any resource creation. The [Bicep template](main.bicep) fixes Central India, Standard_B2as_v2, standard Ubuntu 24.04 LTS, a 64 GiB OS disk, a 32 GiB LRS data disk and operator-address-only SSH. Start with zone 2. Check zone 3 if necessary.
+1. Verify student credit, spending limit, exact region, current capacity and the current owner-approved dollar limit. Record the deadlines and owner before any resource creation. The [Bicep template](main.bicep) fixes Central India, Standard_B2as_v2, standard Ubuntu 24.04 LTS, a 64 GiB OS disk, a 32 GiB LRS data disk and operator-address-only SSH. Start with zone 2. Check zone 3 if necessary.
 2. Verify the actual Azure LUN 0 device and filesystem on the guest. Only format the explicitly authorized empty disk. Mount ext4 or XFS by filesystem UUID at **/srv/governed-state**. Use a private **live** directory owned by UID/GID **10001:10001**, and a separate private handoff directory. Keep SQLite WAL sidecars with their databases.
 3. Use the verified API image to run **python -m secure_release.state seed CATALOG LEDGER EVIDENCE TARGET** in an isolated local preparation environment. Use the authorized synthetic catalog and latest authoritative ledger. The tool verifies allowed research inputs and projects them to one aggregate artifact. It disables and revokes copied identities. Issue pilot-specific tokens with **python -m secure_release.state issue ROOT SUBJECT ROLE OUTPUT** to a separate private directory. No provider keys, SDKs, proof archives or raw evidence are needed.
 4. Transfer the three verified image archives over SSH, verify SHA-256 and load them locally. Put Compose and the host verification script in **/opt/governed-rag**. Keep **/etc/governed-rag/private-pilot.env** root-owned and mode 0600. Set **RAG_STATE_DIR=/srv/governed-state/live**, RAG_STATE_UUID to the data disk filesystem UUID, and RAG_API_IMAGE, RAG_UI_IMAGE and RAG_EDGE_IMAGE to the verified local tags. Set RAG_API_ID, RAG_UI_ID and RAG_EDGE_ID to the corresponding image IDs reported by docker image inspect. Compare them with the recorded index and config digests. The systemd unit checks the volume and images before startup.
@@ -37,6 +37,30 @@ ssh -N -o ExitOnForwardFailure=yes -L 3030:127.0.0.1:3010 approved-operator@appr
 ~~~
 
 Open http://127.0.0.1:3030. Nginx is reachable on VM loopback only. The edge, Next.js and FastAPI share a Docker namespace. Next.js talks to the API on namespace loopback. Nginx bounds bodies, API requests and connections. Compose bounds CPU, memory, process counts and logs. Application tokens are still required inside the tunnel.
+
+### Private Entra validation
+
+Use `bootstrap-guest.sh HANDOFF --prepare-only` for the separately approved guest bootstrap. The Ubuntu package install and Azure VM Run Command SSH host-key readback require temporary egress. Verify the SSH host key before using SSH or copying the release. This mode installs the stack without enabling or starting it. Complete package installation and image loading before applying the compiled [identity egress template](lock-identity-egress.bicep) in incremental mode to the exact tagged pilot resource group. Wait for the deployment to succeed and verify both directions on the effective NIC NSG.
+
+~~~powershell
+az network nic list-effective-nsg --subscription $pilot.subscriptionId --resource-group $pilot.group --name "$($pilot.vm)-nic" --output json
+~~~
+
+Expected custom ingress is TCP 22 from the approved operator /32 and deny all other inbound. Expected egress is TCP 443 to the AzureActiveDirectory tag, TCP and UDP DNS to AzurePlatformDNS, explicit IMDS denial and deny all other destinations. The app pins `login.microsoftonline.com` over certificate-verified HTTPS. The Azure service tag also covers other Microsoft identity addresses. Confirm tenant discovery from the guest and failure to connect to an unrelated public HTTPS endpoint before mounting identity credentials. Record status only and omit tokens and identity secrets. Azure platform agent traffic has platform-specific filtering behavior. Treat a later agent connectivity loss after egress lockdown as a reason to use the authenticated SSH tunnel and ARM lifecycle controls. [Microsoft identity service tags](https://learn.microsoft.com/en-us/azure/virtual-network/service-tags-overview) · [Azure platform IP](https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16)
+
+Install the reviewed Entra Compose overlay as `/opt/governed-rag/compose.override.yaml` with the TLS Nginx config beside it. Set the two private bind-directory paths in the root-only pilot environment file. The API certificate and key belong in the API-only mount and the TLS certificate and key in the edge-only mount. Grant the required container UID read access and verify the private key files are readable only by their owner. Run `systemctl enable --now governed-rag-private-pilot` after verifying egress, configuration and permissions so the override persists across service and VM restarts. Keep the backup recipient private key on the workstation.
+
+Reuse the authenticated tunnel forwarding local port 3030 to guest loopback port 3010. For the identity overlay open `https://127.0.0.1:3030`, with the IP SAN certificate trusted by the operator's test browser. Register exactly `https://127.0.0.1:3030/auth/entra/callback` as the Web redirect. Check that the browser validates TLS before signing in. Verify an explicitly mapped operator and lower-privilege principal through Microsoft sign-in, including role filtering, expiry, local revocation, sign-out and returning from an in-flight action after identity changes. The Azure pilot keeps inference local and uses Microsoft Entra network connectivity for sign-in.
+
+Run [the acceptance workload](acceptance-workload.py) through the approved TLS tunnel with the verified public trust file and the short-lived fixture token directory. An isolated local base-stack rehearsal on loopback port 3010 can use `--local-rehearsal`.
+
+~~~powershell
+python acceptance-workload.py exercise --credentials $fixtureTokens --ca $tlsTrust --receipt $exerciseReceipt
+python acceptance-workload.py recheck --credentials $fixtureTokens --ca $tlsTrust --earlier-receipt $exerciseReceipt --receipt $containerRestartReceipt
+python acceptance-workload.py recheck --credentials $fixtureTokens --ca $tlsTrust --earlier-receipt $exerciseReceipt --receipt $vmRestartReceipt
+~~~
+
+Collect actual container start timestamps and VM restart evidence separately. Re-run the recheck after each observed restart. The workload checks the supported synthetic corpus, server-assigned fixture roles, governed decisions, version history, catalog audit and durable deletion. It writes status, IDs and catalog generation without credential or document content.
 
 ## Back up, roll back and tear down
 

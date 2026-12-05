@@ -3,6 +3,11 @@
 # Mount infra/private-pilot at /pilot read-only and this file at /verify-pilot.sh read-only.
 set -eu
 umask 077
+case "${1:-}" in
+    ""|--prepare-only) ;;
+    *) exit 2 ;;
+esac
+export PILOT_CONTRACT_MODE="${1:-}"
 test -f /.dockerenv
 test "$(id -u)" = 0
 test ! -e /srv/governed-state
@@ -134,7 +139,11 @@ export PATH
         if [ "$*" = "-b /dev/fixture-lun" ]; then return 0; fi
         command test "$@"
     }
-    set -- "$WORK/bundle"
+    if [ "$PILOT_CONTRACT_MODE" = --prepare-only ]; then
+        set -- "$WORK/bundle" --prepare-only
+    else
+        set -- "$WORK/bundle"
+    fi
     . /pilot/bootstrap-guest.sh
 )
 /bin/sh /pilot/backup-guest.sh
@@ -159,10 +168,11 @@ for root in (live, recovered):
         assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
         actor = catalog.authenticate(hash_bytes(token_file.read_bytes()))
         assert actor is not None and actor.subject == f"op08-pilot-{role}" and actor.role == role and not actor.research
-assert Path(os.environ["WORK"], "service-calls").read_text().splitlines() == [
-    "start docker", "daemon-reload", "enable --now governed-rag-private-pilot",
-    "stop governed-rag-private-pilot",
-]
+expected = ["start docker", "daemon-reload"]
+if os.environ["PILOT_CONTRACT_MODE"] != "--prepare-only":
+    expected.append("enable --now governed-rag-private-pilot")
+expected.append("stop governed-rag-private-pilot")
+assert Path(os.environ["WORK"], "service-calls").read_text().splitlines() == expected
 assert stat.S_IMODE(Path("/home/ragoperator/pilot-backup.cms").stat().st_mode) == 0o600
 print("Pilot guest contract passed: inherited verifier environment, three production-validated credentials, "
       "verified encrypted recovery and exact accounting watermark.")

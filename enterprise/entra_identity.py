@@ -23,6 +23,7 @@ _PROOF = re.compile(r"[A-Za-z0-9_-]{43}")
 _MAX_PENDING = 128
 _ATTEMPT_TTL = 300
 _SESSION_TTL = 900
+KEY_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 class IdentityRejected(ValueError):
@@ -54,6 +55,12 @@ class AuthorizationRequest:
 
 
 @dataclass(frozen=True)
+class BrokerSession:
+    value: str = field(repr=False)
+    expires: float
+
+
+@dataclass(frozen=True)
 class _Pending:
     browser_digest: str = field(repr=False)
     nonce: str = field(repr=False)
@@ -74,8 +81,10 @@ class EntraIdentity:
         tenant_id: str,
         client_id: str,
         redirect_uri: str,
-        signing_keys: Mapping[str, RSAPublicKey],
+        signing_keys: Mapping[str, RSAPublicKey] | Callable[[str], RSAPublicKey | None],
         exchange_code: Callable[[str, str, str], str],
+        *,
+        approved_objects: frozenset[str] | None = None,
     ):
         self.catalog = catalog
         self.tenant_id = _uuid(tenant_id)
@@ -89,14 +98,19 @@ class EntraIdentity:
                 or parsed.port == 0 or "\\" in redirect_uri):
             raise ValueError("Use an exact HTTPS callback URI.")
         self.redirect_uri = redirect_uri
-        self._signing_keys = dict(signing_keys)
-        if not self._signing_keys or any(
-            not isinstance(key_id, str) or not 1 <= len(key_id) <= 128
-            or not isinstance(key, RSAPublicKey) or key.key_size < 2048
-            for key_id, key in self._signing_keys.items()
-        ):
-            raise ValueError("Configure trusted RSA public keys of at least 2048 bits.")
+        if callable(signing_keys):
+            self._signing_key = signing_keys
+        else:
+            keys = dict(signing_keys)
+            if not keys or any(
+                not isinstance(key_id, str) or not KEY_ID.fullmatch(key_id)
+                or not isinstance(key, RSAPublicKey) or key.key_size < 2048
+                for key_id, key in keys.items()
+            ):
+                raise ValueError("Configure trusted RSA public keys of at least 2048 bits.")
+            self._signing_key = keys.get
         self._exchange_code = exchange_code
+        self._approved_objects = approved_objects
         self._pending: dict[str, _Pending] = {}
         self._lock = Lock()
         with catalog.transaction(write=True) as db:
@@ -110,22 +124,27 @@ class EntraIdentity:
 
     def bind_principal(self, object_id: str, subject: str) -> None:
         """Operator-only binding of one immutable account to an enabled local principal."""
-        object_id = _uuid(object_id)
+        self.bind_principals({object_id: subject})
+
+    def bind_principals(self, bindings: Mapping[str, str]) -> None:
+        """Reject conflicting or unavailable bindings without partially applying them."""
         try:
             with self.catalog.transaction(write=True) as db:
-                if not self._allowed_subject(db, subject):
-                    raise IdentityRejected("Principal is unavailable for federated sign-in.")
-                db.execute(
-                    """INSERT INTO entra_subjects(tenant_id, object_id, subject) VALUES(?,?,?)
-                       ON CONFLICT(tenant_id, object_id) DO NOTHING""",
-                    (self.tenant_id, object_id, subject),
-                )
-                entry = db.execute(
-                    "SELECT subject FROM entra_subjects WHERE tenant_id=? AND object_id=?",
-                    (self.tenant_id, object_id),
-                ).fetchone()
-                if entry["subject"] != subject:
-                    raise IdentityRejected("Identity binding already exists.")
+                for object_id, subject in bindings.items():
+                    object_id = _uuid(object_id)
+                    if not self._allowed_subject(db, subject):
+                        raise IdentityRejected("Principal is unavailable for federated sign-in.")
+                    db.execute(
+                        """INSERT INTO entra_subjects(tenant_id, object_id, subject) VALUES(?,?,?)
+                           ON CONFLICT(tenant_id, object_id) DO NOTHING""",
+                        (self.tenant_id, object_id, subject),
+                    )
+                    entry = db.execute(
+                        "SELECT subject FROM entra_subjects WHERE tenant_id=? AND object_id=?",
+                        (self.tenant_id, object_id),
+                    ).fetchone()
+                    if entry["subject"] != subject:
+                        raise IdentityRejected("Identity binding already exists.")
         except sqlite3.IntegrityError:
             raise IdentityRejected("Identity binding already exists.") from None
 
@@ -150,6 +169,9 @@ class EntraIdentity:
         return AuthorizationRequest(state, binding, nonce, challenge.decode("ascii"))
 
     def complete(self, *, state: str, browser_binding: str, code: str) -> str:
+        return self.complete_session(state=state, browser_binding=browser_binding, code=code).value
+
+    def complete_session(self, *, state: str, browser_binding: str, code: str) -> BrokerSession:
         if (not isinstance(state, str) or not _PROOF.fullmatch(state)
                 or not isinstance(browser_binding, str) or not _PROOF.fullmatch(browser_binding)
                 or not isinstance(code, str) or not 1 <= len(code) <= 2048
@@ -178,11 +200,14 @@ class EntraIdentity:
             header = jwt.get_unverified_header(token)
             kid = header.get("kid")
             if (header.get("alg") != "RS256" or header.get("typ") != "JWT"
-                    or not isinstance(kid, str) or kid not in self._signing_keys
+                    or not isinstance(kid, str) or not KEY_ID.fullmatch(kid)
                     or {"crit", "jku", "jwk", "x5u"}.intersection(header)):
                 raise IdentityRejected("Invalid identity token.")
+            key = self._signing_key(kid)
+            if not isinstance(key, RSAPublicKey) or key.key_size < 2048:
+                raise IdentityRejected("Invalid identity token.")
             claims = jwt.decode(
-                token, self._signing_keys[kid], algorithms=["RS256"],
+                token, key, algorithms=["RS256"],
                 issuer=self.issuer, audience=self.client_id,
                 options={"strict_aud": True,
                          "require": ["iss", "aud", "sub", "exp", "nbf", "iat", "tid", "oid", "nonce", "ver"]},
@@ -198,7 +223,9 @@ class EntraIdentity:
         except (jwt.InvalidTokenError, ValueError, TypeError):
             raise IdentityRejected("Invalid identity token.") from None
 
-    def _issue(self, object_id: str, identity_expires: int) -> str:
+    def _issue(self, object_id: str, identity_expires: int) -> BrokerSession:
+        if self._approved_objects is not None and object_id not in self._approved_objects:
+            raise IdentityRejected("Principal is unavailable for federated sign-in.")
         token = secrets.token_urlsafe(32)
         with self.catalog.transaction(write=True) as db:
             now = time.time()
@@ -212,4 +239,4 @@ class EntraIdentity:
             subject = entry["subject"]
             db.execute("INSERT INTO sessions VALUES(?,?,?,?,NULL)", (_digest(token), subject, now, expires))
             self.catalog.audit(db, "identity-broker", "operator", uuid4().hex, "entra-sign-in", reason=subject)
-        return token
+        return BrokerSession(token, expires)

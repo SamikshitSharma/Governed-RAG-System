@@ -2,6 +2,11 @@
 # Run once on the newly provisioned pilot guest, as root, after verifying the SSH host key.
 set -eu
 umask 077
+case "${2:-}" in
+    ""|--prepare-only) ;;
+    *) printf '%s\n' 'Unexpected bootstrap mode.' >&2; exit 2 ;;
+esac
+test "$#" -le 2
 staging=$(realpath "${1:?Supply the authenticated handoff directory}")
 test "$(id -u)" = 0
 cd "$staging"
@@ -57,4 +62,6 @@ for role in public manager admin; do
 done
 install -m 0644 governed-rag-private-pilot.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now governed-rag-private-pilot
+if [ "${2:-}" != --prepare-only ]; then
+    systemctl enable --now governed-rag-private-pilot
+fi

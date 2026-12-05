@@ -23,7 +23,7 @@ from enterprise.catalog import Catalog, active as enterprise_active
 from enterprise.hosting import enabled as enterprise_hosted_enabled
 from answer_generator import AnswerGenerator
 from modern_rag import runtime as modern
-from api.auth import Authenticated, Principal
+from api.auth import Authenticated, Principal, trusted_entra_edge
 from config import BASE_DIR, EMBEDDING_BACKEND, RAW_DOCUMENTS_DIR, RELEASE_MODE, ensure_directories
 from models import DecisionType, RAGResponse
 from query import run_query
@@ -417,10 +417,17 @@ async def health_endpoint() -> StatusResponse:
     return StatusResponse(status="ok")
 
 
+@app.get("/identity-mode")
+async def identity_mode(request: Request):
+    return {"enabled": bool(trusted_entra_edge(request))}
+
+
 @app.get("/session")
-async def session_endpoint(principal: Authenticated):
+async def session_endpoint(request: Request, principal: Authenticated):
     if enterprise_active():
         identity = {"role": principal.role, "subject": principal.subject, "can_revoke": True}
+        if getattr(request.state, "entra_cookie", False):
+            identity["session_tag"] = principal.session_digest[:24]
         return enterprise_api.CatalogRead(principal, None, identity)
     return {"role": principal.role}
 

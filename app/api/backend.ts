@@ -40,9 +40,17 @@ async function boundedBody(request: Request, limit: number): Promise<ArrayBuffer
 export async function proxyBackend(request: Request, path: string, bodyLimit = 32 * 1024) {
   try {
     const headers = new Headers();
-    for (const name of ["authorization", "content-type", "accept", "x-synthetic-research"]) {
+    for (const name of ["authorization", "content-type", "accept", "x-synthetic-research",
+                        "origin", "sec-fetch-site", "x-governed-csrf", "x-governed-session", "x-governed-tls"]) {
       const value = request.headers.get(name);
       if (value) headers.set(name, value);
+    }
+    if (headers.get("x-governed-tls") === "https") {
+      const cookies = request.headers.get("cookie")?.split(";").map(cookie => cookie.trim()) ?? [];
+      const sessions = cookies.filter(cookie => cookie.startsWith("__Host-grag-session="));
+      if (sessions.length === 1 && /^__Host-grag-session=[A-Za-z0-9_-]{43}$/.test(sessions[0])) {
+        headers.set("cookie", sessions[0]);
+      }
     }
     const response = await fetch(backendUrl(path), {
       method: request.method,

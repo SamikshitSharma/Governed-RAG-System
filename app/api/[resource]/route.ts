@@ -14,7 +14,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ reso
     case "documents":
       return proxyBackend(request, "/documents");
     case "session":
-      return proxyBackend(request, "/session");
+    case "identity-mode":
+      return proxyBackend(request, "/" + resource);
     case "research-summary":
       return proxyBackend(request, "/research-summary");
     case "system":

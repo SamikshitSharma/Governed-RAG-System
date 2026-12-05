@@ -14,9 +14,14 @@ FROM docker.io/library/python:3.11-slim-trixie@sha256:807598ca5fc229ee3c3df79960
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LD_LIBRARY_PATH=/opt/sqlite/lib \
     GOVERNED_RAG_RELEASE=1 GOVERNED_RAG_PROFILE=operation08 EMBEDDING_BACKEND=local
 WORKDIR /app
+# Use the trixie-security OpenSSL update and omit tools that the API never invokes.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libzstd1=1.5.7+dfsg-1+deb13u1 \
         login.defs=1:4.17.4-2+deb13u1 passwd=1:4.17.4-2+deb13u1 \
+        libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 \
+    && apt-get purge -y mount \
+    && apt-get check \
+    && rm -f /usr/bin/infocmp /usr/bin/nsenter \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/sqlite/lib /opt/sqlite/lib
 COPY --from=build /opt/pinned/lib/ /usr/local/lib/

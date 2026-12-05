@@ -59,6 +59,12 @@ def main() -> None:
         from fastapi import HTTPException
         import uvicorn
 
+        if "RAG_ENTRA_CONFIG" in os.environ:
+            if os.environ["RAG_ENTRA_CONFIG"] != "/run/entra":
+                raise RuntimeError("Expected the fixed Entra configuration mount.")
+            from enterprise.entra_web import configure_entra
+            configure_entra(app, Path("/run/entra"))
+
         @app.get("/ready", include_in_schema=False)
         def ready():
             try:

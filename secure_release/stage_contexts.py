@@ -11,6 +11,7 @@ API = (
     "answer_generator.py audit_logger.py authorization.py claim_verification.py config.py decision_gate.py "
     "embeddings.py evidence_governance.py faithfulness_checker.py hosted_generation.py models.py query.py vector_store.py "
     "api/auth.py api/main.py api/research.py enterprise/api.py enterprise/catalog.py enterprise/hosting.py "
+    "enterprise/entra_identity.py enterprise/entra_web.py "
     "enterprise/retrieval.py enterprise/runtime.py experiments/corpus.py modern_rag/index.py modern_rag/pipeline.py "
     "modern_rag/providers.py modern_rag/runtime.py secure_release/__init__.py secure_release/server.py secure_release/state.py"
 ).split()

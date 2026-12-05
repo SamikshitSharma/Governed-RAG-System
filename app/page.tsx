@@ -13,10 +13,11 @@ import { corpusName, inference, label, readJson } from "./workspace";
 import type { QueryResult, Research, Send, System } from "./workspace";
 import type { Stage } from "./evidence-path";
 
-type Identity = { role: string; subject?: string; can_revoke?: boolean };
-type Session = Identity & { token: string; epoch: number };
+type Identity = { role: string; subject?: string; can_revoke?: boolean; session_tag?: string };
+type Session = Identity & { token?: string; epoch: number };
 type Health = "Checking" | "Online" | "Unavailable";
 type Theme = "system" | "light" | "dark";
+const csrfHeaders = { "X-Governed-CSRF": "same-origin" };
 
 const navigation = [
   { id: "assistant", name: "Knowledge Assistant", icon: BookOpen },
@@ -154,7 +155,12 @@ function Workspace({ session, health, theme, changeTheme, endSession, revokeSess
     if (!current || current.signal.aborted) throw new DOMException("Ended session", "AbortError");
     const signal = init?.signal ? AbortSignal.any([init.signal, current.signal]) : current.signal;
     const headers = new Headers(init?.headers);
-    headers.set("Authorization", "Bearer " + session.token);
+    if (session.session_tag) {
+      headers.set("X-Governed-Session", session.session_tag);
+      headers.set("X-Governed-CSRF", csrfHeaders["X-Governed-CSRF"]);
+    } else {
+      headers.set("Authorization", "Bearer " + session.token);
+    }
     const response = await fetch(path, { ...init, headers, cache: "no-store", signal });
     signal.throwIfAborted();
     if (response.status === 401) {
@@ -163,7 +169,7 @@ function Workspace({ session, health, theme, changeTheme, endSession, revokeSess
       throw new DOMException("Ended session", "AbortError");
     }
     return response;
-  }, [session.token, session.epoch, endSession]);
+  }, [session.token, session.session_tag, session.epoch, endSession]);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -266,7 +272,12 @@ export default function Home() {
   const [theme, setTheme] = useState<Theme>("system");
   const [notice, setNotice] = useState("");
   const [signingIn, setSigningIn] = useState(false);
+  const [entra, setEntra] = useState(false);
+  const [revoking, setRevoking] = useState<string>();
+  const [checkingIdentity, setCheckingIdentity] = useState(false);
   const tokenInput = useRef<HTMLInputElement>(null);
+  const entraButton = useRef<HTMLButtonElement>(null);
+  const identityChannel = useRef<BroadcastChannel | null>(null);
   const epoch = useRef(0);
 
   useEffect(() => {
@@ -283,18 +294,92 @@ export default function Home() {
     return () => { ctrl.abort(); window.clearInterval(timer); };
   }, []);
 
+  useEffect(() => {
+    if (location.origin !== "https://127.0.0.1:3030") return;
+    const ctrl = new AbortController();
+    const current = epoch.current;
+    const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("governed-rag.browser-session") : null;
+    identityChannel.current = channel;
+    if (channel) channel.onmessage = () => {
+      ++epoch.current;
+      setSession(null);
+      setRevoking(undefined);
+      setSigningIn(false);
+      setNotice("The browser identity changed in another tab. Reload to check the current session.");
+    };
+    setCheckingIdentity(true);
+    async function restore() {
+      try {
+        const mode = await fetch("/api/identity-mode", {signal: ctrl.signal, cache: "no-store"})
+          .then(readJson<{ enabled: boolean }>);
+        if (ctrl.signal.aborted || !mode.enabled) return;
+        setEntra(true);
+        const signInOutcome = new URLSearchParams(location.search).get("signin");
+        if (signInOutcome === "failed" || signInOutcome === "complete") {
+          history.replaceState(history.state, "", "/");
+        }
+        if (signInOutcome === "failed") {
+          setNotice("Microsoft sign-in could not be completed. Try again.");
+          return;
+        }
+        const response = await fetch("/api/session", {signal: ctrl.signal, cache: "no-store"});
+        if (!response.ok) return;
+        const identity = await readJson<Identity>(response);
+        if (!ctrl.signal.aborted && current === epoch.current && identity.session_tag) {
+          if (signInOutcome === "complete") channel?.postMessage("changed");
+          setSession({...identity, epoch: ++epoch.current});
+          requestAnimationFrame(() => document.getElementById("main-content")?.focus());
+        }
+      } catch {
+        if (!ctrl.signal.aborted) setNotice("Could not check the browser session. Reload and try again.");
+      } finally {
+        if (!ctrl.signal.aborted) setCheckingIdentity(false);
+      }
+    }
+    void restore();
+    return () => {
+      ctrl.abort();
+      channel?.close();
+      identityChannel.current = null;
+    };
+  }, []);
+
   const endSession = useCallback((expected: number, message: string) => {
     if (expected !== epoch.current) return;
     ++epoch.current;
     setSession(null);
     setNotice(message);
-    requestAnimationFrame(() => tokenInput.current?.focus());
+    requestAnimationFrame(() => (entraButton.current ?? tokenInput.current)?.focus());
   }, []);
+
+  async function revokeBrowserSession(tag: string, expected: number) {
+    setRevoking(tag);
+    setSigningIn(true);
+    try {
+      const response = await fetch("/auth/entra/signout", {
+        method: "POST", headers: {...csrfHeaders, "X-Governed-Session": tag}, cache: "no-store", keepalive: true,
+      });
+      if (!response.ok && response.status !== 401) throw new Error();
+      if (response.ok) identityChannel.current?.postMessage("changed");
+      if (epoch.current === expected) {
+        setRevoking(undefined);
+        setNotice("Signed out. The server session is inactive.");
+      }
+    } catch {
+      if (epoch.current === expected) setNotice("Server sign-out could not be confirmed. Retry sign-out.");
+    } finally {
+      if (epoch.current === expected) setSigningIn(false);
+    }
+  }
 
   function revokeSession(value: Session) {
     endSession(value.epoch, value.can_revoke ? "Signed out locally. Confirming session revocation…" : "Signed out of this browser.");
     if (!value.can_revoke) return;
     const ended = epoch.current;
+    if (value.session_tag) {
+      void revokeBrowserSession(value.session_tag, ended);
+      return;
+    }
     fetch("/api/session-revoke", {method: "POST", headers: {Authorization: "Bearer " + value.token}, keepalive: true})
       .then(response => response.ok || response.status === 401)
       .catch(() => false)
@@ -302,6 +387,23 @@ export default function Home() {
         if (ended === epoch.current) setNotice(ok ? "Signed out. The server session is inactive." :
           "Signed out locally. Server revocation could not be confirmed.");
       });
+  }
+
+  async function signInWithMicrosoft() {
+    if (signingIn || revoking) return;
+    setSigningIn(true);
+    setNotice("");
+    try {
+      const reply = await fetch("/auth/entra/start", {method: "POST", headers: csrfHeaders, cache: "no-store"})
+        .then(readJson<{ authorize_url: string }>);
+      const url = new URL(reply.authorize_url);
+      if (url.origin !== "https://login.microsoftonline.com" || url.username || url.password
+          || !/^\/[0-9a-f-]{36}\/oauth2\/v2\.0\/authorize$/.test(url.pathname)) throw new Error();
+      window.location.assign(url.href);
+    } catch {
+      setNotice("Microsoft sign-in is temporarily unavailable. Try again.");
+      setSigningIn(false);
+    }
   }
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
@@ -342,12 +444,22 @@ export default function Home() {
         </header>
         <section className="sign-in">
           <span className="signal-mark" aria-hidden="true"><i/><i/><i/></span>
-          <h2>Sign in</h2><p className="muted">Use the local access token issued for your role.</p>
+          <h2>Sign in</h2>
+          {checkingIdentity ? <p role="status">Checking your session…</p> : entra ?
+            <div className="form-stack">
+              <p className="muted">Use your assigned Microsoft work or school account.</p>
+              {revoking ? <button type="button" className="secondary" disabled={signingIn}
+                onClick={() => void revokeBrowserSession(revoking, epoch.current)}>Retry sign out</button> :
+                <button ref={entraButton} type="button" className="primary" disabled={signingIn} onClick={signInWithMicrosoft}>
+                  {signingIn ? "Opening Microsoft…" : "Sign in with Microsoft"}<ArrowRight size={16}/>
+                </button>}
+            </div> : <>
+          <p className="muted">Use the local access token issued for your role.</p>
           <form onSubmit={signIn} className="form-stack">
             <label htmlFor="access-token">Access token</label>
             <input ref={tokenInput} id="access-token" type="password" autoComplete="off" spellCheck={false} maxLength={43} required/>
             <button className="primary" disabled={signingIn}>{signingIn ? "Checking token…" : "Sign in"}<ArrowRight size={16}/></button>
-          </form>
+          </form></>}
           {notice && <p className="notice" role="status">{notice}</p>}
         </section>
         <figure className="provenance-figure">
