@@ -90,48 +90,60 @@ The system can run in local fallback mode for embeddings and answer extraction. 
 
 ## Local Setup
 
-```powershell
-py -3.11 -m venv .venv
-.venv\Scripts\Activate.ps1
-py -3.11 -m pip install -r requirements.txt
-npm install
-Copy-Item .env.example .env
-```
-
-Edit `.env` locally. Do not commit `.env` or real credentials.
-
-```env
-OPENAI_API_KEY=
-ANTHROPIC_API_KEY=
-BACKEND_API_BASE_URL=http://127.0.0.1:8000
-NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
-EMBEDDING_BACKEND=local
-```
-
-## Run Locally
-
-Start the backend:
+Use the existing virtual environment and npm install if they are already available. For a new checkout:
 
 ```powershell
-npm run dev:api
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+npm ci
 ```
 
-Start the frontend in another terminal:
+## Run the Local Research Prototype
+
+In the repository, use a private runtime directory on D: outside the checkout. Set the temporary directories before running either service. Provision synthetic credentials once per directory.
 
 ```powershell
-npm run dev:ui
+$runtime = Join-Path (Split-Path -Parent $PWD.Path) '.operation-02-runtime'
+New-Item -ItemType Directory -Force -Path $runtime,(Join-Path $runtime 'tmp') | Out-Null
+$env:TEMP = Join-Path $runtime 'tmp'
+$env:TMP = $env:TEMP
+$env:GOVERNED_RAG_LOG_DIR = Join-Path $runtime 'logs'
+$env:PYTHON_DOTENV_DISABLED = '1'
+$env:EMBEDDING_BACKEND = 'local'
+Remove-Item Env:OPENAI_API_KEY,Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue
+
+$identityDir = Join-Path $runtime 'demo-identities'
+if (-not (Test-Path -LiteralPath $identityDir)) {
+    .\.venv\Scripts\python.exe scripts/provision_local_identities.py $identityDir --hours 48
+}
+$env:GOVERNED_RAG_IDENTITY_FILE = Join-Path $identityDir 'identities.json'
+.\.venv\Scripts\python.exe -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-Open the UI at `http://localhost:3000`.
+In another terminal, use the same D: temporary directory and run the frontend:
 
-The API exposes:
+```powershell
+$runtime = Join-Path (Split-Path -Parent $PWD.Path) '.operation-02-runtime'
+$env:TEMP = Join-Path $runtime 'tmp'
+$env:TMP = $env:TEMP
+$env:NEXT_TELEMETRY_DISABLED = '1'
+$env:BACKEND_API_BASE_URL = 'http://127.0.0.1:8000'
+node .\node_modules\next\dist\bin\next dev --hostname 127.0.0.1 --port 3000
+```
 
-- `GET /health`
-- `GET /documents`
-- `GET /vector-stats`
-- `POST /query`
-- `POST /ingest`
-- `DELETE /ingest/{doc_id}`
+Open the frontend at http://127.0.0.1:3000 and enter a token from the appropriate local `demo-<role>.token` file. The dashboard keeps it in memory and shows the server-validated role. Keep token files private. If credentials expire, provision a new directory and restart the backend with its new registry. Removing an entry from the registry revokes that credential for subsequent requests.
+
+- `GET /health` provides unauthenticated liveness.
+- `GET /session`, `GET /documents`, `GET /vector-stats`, and `POST /query` require a valid bearer token. The query body accepts only `question`. Inventory results are scoped to the authenticated role.
+- `POST /ingest` and `DELETE /ingest/{doc_id}` require an admin credential. Imports require an explicit, recognized authority. The backend assigns allowed roles from policy. NDA PDFs use legal authority. URL import is disabled. Keep this prototype on loopback and use local uploads for the synthetic demo.
+
+The decision trace is local. The CLI remains a trusted operator tool with direct access to the store. The Azure deployment material below is historical and does not configure this local identity design for deployment.
+
+[Evidence governance and release](docs/evidence-governance.md) describes the supported local evidence and verification scope.
+
+[Local synthetic pilot](docs/experimental-pilot.md) documents offline B0–B3 execution, rubric denominators, and the separate governed demonstration index.
+
+[Local demonstration runbook](docs/demo-runbook.md) covers both loopback profiles, credential renewal, and the optional approved hosted adapter.
 
 ## Ingest Documents
 
@@ -158,13 +170,15 @@ py -3.11 main.py query --question "What are the Q4 revenue metrics?" --user-id d
 
 ## Runtime Verification
 
-With the backend running at `http://127.0.0.1:8000`, run:
+Run the authenticated regression suite from the repository with the local inference environment above. Set the test vector and audit paths to isolated directories under the D: runtime directory.
 
 ```powershell
-py -3.11 runtime_http_verify.py
+$env:CHROMA_PATH = Join-Path $runtime 'test-vector-store'
+$env:GOVERNED_RAG_LOG_DIR = Join-Path $runtime 'test-logs'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The verifier checks vector-store stats and representative role-based query behavior.
+The suite uses the public synthetic corpus and temporary credentials. `runtime_http_verify.py` is preserved as the Operation 01 smoke test for the historical caller-role API.
 
 ## Build
 

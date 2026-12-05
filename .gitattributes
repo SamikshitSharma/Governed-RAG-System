@@ -1,0 +1,2 @@
+/infra/private-pilot/*.sh text eol=lf
+/infra/private-pilot/*.service text eol=lf

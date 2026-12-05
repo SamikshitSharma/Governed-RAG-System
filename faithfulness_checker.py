@@ -25,14 +25,14 @@ from models import (
 
 
 class FaithfulnessEvaluator:
-    def __init__(self) -> None:
+    def __init__(self, *, allow_hosted: bool = True) -> None:
         self.model = JUDGE_MODEL
         self.temperature = JUDGE_TEMPERATURE
         self.client = None
         self.backend = "heuristic"
 
         api_key = os.getenv("OPENAI_API_KEY")
-        if api_key:
+        if api_key and allow_hosted:
             try:
                 from openai import OpenAI
             except Exception:
