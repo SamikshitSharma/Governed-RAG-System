@@ -13,10 +13,9 @@ DIMENSIONS = (
 )
 
 
-def read_sheet(path):
+def index_rows(rows):
     records = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        row = json.loads(line)
+    for row in rows:
         case = row["case_id"]
         if case in records:
             raise ValueError(f"Duplicate case {case}")
@@ -24,8 +23,11 @@ def read_sheet(path):
     return records
 
 
-def completed(path, blank):
-    rows = read_sheet(path)
+def read_sheet(path):
+    return index_rows(json.loads(line) for line in path.read_text(encoding="utf-8").splitlines())
+
+
+def completed_rows(rows, blank):
     if set(rows) != set(blank):
         raise ValueError("Case inventory differs from the blank packet.")
     reviewers = set()
@@ -48,6 +50,10 @@ def completed(path, blank):
     if len(reviewers) != 1:
         raise ValueError("Each sheet must identify one reviewer.")
     return reviewers.pop(), rows
+
+
+def completed(path, blank):
+    return completed_rows(read_sheet(path), blank)
 
 
 def comparable(value):
