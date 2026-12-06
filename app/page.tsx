@@ -1,6 +1,7 @@
 "use client";
 
 import { Activity, ArrowRight, BookOpen, Database, FlaskConical, GitBranch, LogOut, Menu, Settings2, ShieldCheck, X } from "lucide-react";
+import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import Assistant from "./assistant";
@@ -8,7 +9,8 @@ import CatalogPanel, { AuditPanel } from "./catalog-panel";
 import Inspector from "./inspector";
 import LegacyAdmin from "./legacy-admin";
 import ResearchPanel from "./research-panel";
-import { academicTitle } from "./provenance-mark";
+import ProvenanceMark, { academicTitle } from "./provenance-mark";
+import archivalPlates from "./assets/archival-plates.webp";
 import { corpusName, inference, label, readJson } from "./workspace";
 import type { QueryResult, Research, Send, System } from "./workspace";
 import type { Stage } from "./evidence-path";
@@ -36,7 +38,7 @@ function Masthead({ health, theme, changeTheme, account }: {
 }) {
   return <header className="masthead">
     <div className="masthead-line frame">
-      <div className="brand"><span className="signal-mark" aria-hidden="true"><i/><i/><i/></span><span>Governed RAG</span></div>
+      <div className="brand"><ProvenanceMark className="brand-mark"/><span>Governed RAG</span></div>
       <div className="top-actions">
         <span className={"connection " + health.toLowerCase()}><Activity size={15} aria-hidden="true"/>
           <span>Local API · {health}</span></span>
@@ -54,8 +56,8 @@ function Masthead({ health, theme, changeTheme, account }: {
 function SystemPanel({ system, session, health, retry, signOut }: {
   system: System | null; session: Session; health: Health; retry: () => void; signOut: () => void;
 }) {
-  return <div className="stack">
-    <section className="surface">
+  return <div className="system-folio">
+    <section className="surface runtime-sheet">
       <div className="section-heading"><h2>Runtime</h2><button className="secondary" onClick={retry}>Refresh status</button></div>
       <dl className="definition-grid">
         <div><dt>Local API</dt><dd>{health}</dd></div>
@@ -71,7 +73,7 @@ function SystemPanel({ system, session, health, retry, signOut }: {
       </dl>
       <p className="muted">Each query result shows which inference and verification actually ran.</p>
     </section>
-    <section className="surface">
+    <section className="surface account-sheet">
       <div className="section-heading"><h2>Account</h2><button className="secondary" onClick={signOut}><LogOut size={16}/> Sign out</button></div>
       <dl className="definition-grid">
         <div><dt>Principal</dt><dd>{session.subject ?? "Legacy local identity"}</dd></div>
@@ -133,6 +135,7 @@ function Workspace({ session, health, theme, changeTheme, endSession, revokeSess
   const sessionControl = useRef<AbortController | null>(null);
   const [view, setView] = useState<View>("assistant");
   const [focusStage, setFocusStage] = useState<Stage | null>(null);
+  const [focusDocument, setFocusDocument] = useState<string>();
   const [menu, setMenu] = useState(false);
   const [system, setSystem] = useState<System | null>(null);
   const [systemError, setSystemError] = useState(false);
@@ -196,9 +199,10 @@ function Workspace({ session, health, theme, changeTheme, endSession, revokeSess
     return () => { ctrl.abort(); window.clearInterval(interval); window.removeEventListener("focus", check); };
   }, [send, revision]);
 
-  function open(next: View, stage: Stage | null = null) {
+  function open(next: View, stage: Stage | null = null, document?: string) {
     setView(next);
     setFocusStage(stage);
+    setFocusDocument(document);
     setMenu(false);
     if (!stage) requestAnimationFrame(() => title.current?.focus());
   }
@@ -251,12 +255,14 @@ function Workspace({ session, health, theme, changeTheme, endSession, revokeSess
         <button className="secondary" onClick={() => setRevision(value => value + 1)}>Retry</button></div>}
       <div hidden={route.id !== "assistant"}>
         <Assistant send={send} system={system} result={result} onResult={publish} visible={route.id === "assistant"} role={session.role}
-          onPending={setQueryPending} inspect={stage => open("inspector", stage ?? null)} catalogEpoch={catalogEpoch}/>
+          onPending={setQueryPending} inspect={stage => open("inspector", stage ?? null)} catalogEpoch={catalogEpoch}
+          openDocument={id => open("knowledge", null, id)}/>
       </div>
-      {route.id === "inspector" && <Inspector result={result} pending={queryPending} details={Boolean(system?.inspect_details)} focusStage={focusStage}/>}
+      {route.id === "inspector" && <Inspector result={result} pending={queryPending} details={Boolean(system?.inspect_details)}
+        focusStage={focusStage} returnToQuestion={() => open("assistant")}/>}
       {route.id === "knowledge" && (system?.catalog ?
         <CatalogPanel send={send} admin={system.admin} history={Boolean(system.history_access)}
-          generation={system.catalog_generation} onMutation={catalogChanged}/> :
+          generation={system.catalog_generation} onMutation={catalogChanged} initialDocument={focusDocument}/> :
         system ? <LegacyInventory send={send} admin={system.admin}/> : <p role="status">Waiting for catalog permissions…</p>)}
       {route.id === "audit" && <AuditPanel send={send}/>}
       {route.id === "research" && <ResearchView send={send}/>}
@@ -438,13 +444,13 @@ export default function Home() {
       endSession={endSession} revokeSession={revokeSession}/> : <>
       <Masthead health={health} theme={theme} changeTheme={changeTheme}/>
       <main className="signin-layout frame" id="main-content" tabIndex={-1}>
-        <header className="signin-intro">
-          <h1>Knowledge,<br className="display-break"/> with provenance.</h1>
-          <p>Ask a question of the knowledge your role can access. Read grounded answers with their sources, or see why a decision was withheld.</p>
-        </header>
-        <section className="sign-in">
-          <span className="signal-mark" aria-hidden="true"><i/><i/><i/></span>
-          <h2>Sign in</h2>
+        <div className="signin-column">
+          <header className="signin-intro">
+            <h1>Follow the <em>evidence.</em></h1>
+            <p>Ask across the records your role can access. Read the sources behind an answer and see why the system releases or withholds it.</p>
+          </header>
+          <section className="sign-in" aria-labelledby="signin-heading">
+          <h2 id="signin-heading">Sign in</h2>
           {checkingIdentity ? <p role="status">Checking your session…</p> : entra ?
             <div className="form-stack">
               <p className="muted">Use your assigned Microsoft work or school account.</p>
@@ -461,11 +467,12 @@ export default function Home() {
             <button className="primary" disabled={signingIn}>{signingIn ? "Checking token…" : "Sign in"}<ArrowRight size={16}/></button>
           </form></>}
           {notice && <p className="notice" role="status">{notice}</p>}
-        </section>
-        <figure className="provenance-figure">
-          <div className="signal-field" aria-hidden="true"><i/><i/><i/><i/><i/></div>
-          <figcaption><span>Identity</span><span>Evidence</span><span>Verified release</span></figcaption>
-        </figure>
+          </section>
+        </div>
+        <div className="signin-plate" aria-hidden="true">
+          <Image src={archivalPlates} alt="" fill priority sizes="(max-width: 700px) 100vw, 45vw" unoptimized/>
+          <div className="plate-register"><ProvenanceMark className="plate-mark"/></div>
+        </div>
         <footer className="project-credit"><span>Alder Circuit · Fictional dataset</span><span>{academicTitle}</span></footer>
       </main>
     </>}

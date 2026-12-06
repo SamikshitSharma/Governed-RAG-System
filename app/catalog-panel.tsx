@@ -1,6 +1,6 @@
 "use client";
 
-import { FileText, Plus, RotateCw, Search } from "lucide-react";
+import { ArrowLeft, FileText, Plus, RotateCw, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { label, readJson, RequestError } from "./workspace";
@@ -186,19 +186,21 @@ function MutationDialog({ edit, send, close, complete, conflict }: {
   </dialog>;
 }
 
-export default function CatalogPanel({ send, admin, history, generation, onMutation }: {
-  send: Send; admin: boolean; history: boolean; generation?: number; onMutation: () => void;
+export default function CatalogPanel({ send, admin, history, generation, onMutation, initialDocument }: {
+  send: Send; admin: boolean; history: boolean; generation?: number; onMutation: () => void; initialDocument?: string;
 }) {
   const [data, setData] = useState<{docs: DocumentRecord[]; generation?: number; revision: number} | null>(null);
   const [search, setSearch] = useState("");
   const [classification, setClassification] = useState("");
-  const [selection, setSelection] = useState("");
+  const [selection, setSelection] = useState(initialDocument ?? "");
   const [edit, setEdit] = useState<Edit | null>(null);
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const tableHeading = useRef<HTMLHeadingElement>(null);
   const detailsRegion = useRef<HTMLDivElement>(null);
+  const selectionTrigger = useRef<HTMLButtonElement | null>(null);
+  const openingCitation = useRef(Boolean(initialDocument));
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -211,12 +213,24 @@ export default function CatalogPanel({ send, admin, history, generation, onMutat
   const latest = data?.generation === generation && data?.revision === revision ? data : null;
   const docs = latest?.docs ?? [];
   const record = docs.find(item => item.document_id === selection);
+  useEffect(() => {
+    if (openingCitation.current && latest) {
+      openingCitation.current = false;
+      if (record) detailsRegion.current?.focus();
+      else setFeedback("The cited document is no longer available to this session.");
+    }
+  }, [latest, record]);
   const term = search.trim().toLocaleLowerCase();
   const visible = docs.filter(item => (!classification || item.authority === classification) &&
     (!term || [item.title, item.filename, item.document_id, item.version_id].some(value => value.toLocaleLowerCase().includes(term))));
   const refresh = () => { setError(""); setSelection(""); setRevision(value => value + 1); };
 
-  return <section className="surface catalog" aria-labelledby="catalog-heading">
+  function closeRecord() {
+    setSelection("");
+    requestAnimationFrame(() => (selectionTrigger.current ?? tableHeading.current)?.focus());
+  }
+
+  return <section className="surface catalog" aria-labelledby="catalog-heading" data-record-open={Boolean(record)}>
     <div className="section-heading">
       <div><h2 id="catalog-heading" ref={tableHeading} tabIndex={-1}>Document inventory</h2>
         {latest && <p className="muted">{visible.length} of {docs.length} authorized documents</p>}</div>
@@ -239,6 +253,7 @@ export default function CatalogPanel({ send, admin, history, generation, onMutat
     <div className="archive-workspace">
     <div id="selected-document" className="archive-selection" ref={detailsRegion} tabIndex={-1} aria-label="Selected document">
       {record && <>
+        <button className="text-button archive-return" onClick={closeRecord}><ArrowLeft size={16}/> Back to documents</button>
         <DocumentDetails key={record.version_id} record={record} history={history} send={send}/>
         {admin && <div className="action-group document-actions">
           {(["replace", "reclassify", "delete"] as const).map(operation => <button key={operation}
@@ -255,9 +270,10 @@ export default function CatalogPanel({ send, admin, history, generation, onMutat
       <ul className="archive-list">{visible.map(item => <li key={item.document_id} className={selection === item.document_id ? "selected" : ""}>
           <div className="archive-title"><FileText size={18} aria-hidden="true"/><div>
             <button className="table-link" aria-expanded={selection === item.document_id} aria-controls="selected-document"
-            onClick={() => {
-              if (selection === item.document_id) setSelection("");
+            onClick={event => {
+              if (selection === item.document_id) closeRecord();
               else {
+                selectionTrigger.current = event.currentTarget;
                 setSelection(item.document_id);
                 requestAnimationFrame(() => detailsRegion.current?.focus());
               }
@@ -304,11 +320,17 @@ export function AuditPanel({ send }: { send: Send }) {
     {!entries && !error && <p role="status">Loading mutation records…</p>}
     {entries && !shown.length && <p>No matching mutation records.</p>}
     {!!shown.length && <div className="table-wrap" tabIndex={0} role="region" aria-label="Mutation audit records">
-      <table><thead><tr><th scope="col">Timestamp</th><th scope="col">Actor</th><th scope="col">Operation</th><th scope="col">Result</th><th scope="col">Record</th></tr></thead>
+      <table><thead><tr><th scope="col" className="audit-wide">Timestamp</th><th scope="col" className="audit-wide">Actor</th>
+        <th scope="col">Operation</th><th scope="col">Result</th><th scope="col">Record</th></tr></thead>
         <tbody>{shown.map(entry => <tr key={entry.seq}>
-          <td><time className="technical" dateTime={new Date(entry.at * 1000).toISOString()}>{timestamp(entry.at)}</time></td>
-          <td><strong>{entry.actor}</strong><small>{label(entry.role)}</small></td>
-          <td>{label(entry.action)}</td><td><span className={"badge " + (entry.result === "rejected" ? "refuse" : "neutral")}>{label(entry.result)}</span></td>
+          <td className="audit-wide"><time className="technical" dateTime={new Date(entry.at * 1000).toISOString()}>{timestamp(entry.at)}</time></td>
+          <td className="audit-wide"><strong>{entry.actor}</strong><small>{label(entry.role)}</small></td>
+          <td>{label(entry.action)}
+            <div className="audit-compact">
+              <small>{entry.actor} · {label(entry.role)}</small>
+              <time className="technical" dateTime={new Date(entry.at * 1000).toISOString()}>{timestamp(entry.at)}</time>
+            </div></td>
+          <td><span className={"badge " + (entry.result === "rejected" ? "refuse" : "neutral")}>{label(entry.result)}</span></td>
           <td><details><summary>Details</summary><dl className="audit-details">
             <dt>Transaction</dt><dd className="hash">{entry.request_id}</dd>
             {entry.document_id && <><dt>Document</dt><dd className="hash">{entry.document_id}</dd></>}

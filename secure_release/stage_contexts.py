@@ -16,7 +16,7 @@ API = (
     "modern_rag/providers.py modern_rag/runtime.py secure_release/__init__.py secure_release/server.py secure_release/state.py"
 ).split()
 UI = "package.json package-lock.json next.config.mjs next-env.d.ts tsconfig.json postcss.config.js tailwind.config.ts".split()
-UI_SUFFIXES = {".ts", ".tsx", ".css", ".svg", ".woff2", ".txt"}
+UI_SUFFIXES = {".ts", ".tsx", ".css", ".svg", ".woff2", ".txt", ".webp"}
 
 
 def main():

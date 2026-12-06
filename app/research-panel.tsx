@@ -54,7 +54,7 @@ export default function ResearchPanel({ data }: { data: Research }) {
     </section>}
     {data.integration && <section className="surface publication-section benchmark-section" id="candidate">
       <h2>Expanded benchmark candidate</h2>
-      <p className="muted">Provisional annotations await independent review. The held-out cases have not been executed.</p>
+      <p className="muted">The historical candidate partition is public and unexecuted. A separately sealed and independently adjudicated replacement is required for confirmatory evaluation.</p>
       <dl className="definition-grid">
         <div><dt>Candidate cases</dt><dd>{data.integration.benchmark.cases}</dd></div>
         <div><dt>Development</dt><dd>{data.integration.benchmark.partitions.development}</dd></div>

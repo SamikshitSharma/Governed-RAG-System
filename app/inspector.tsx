@@ -1,11 +1,11 @@
-import { Check, ChevronDown, Circle, Clock3, Minus, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, Circle, Clock3, Minus, X } from "lucide-react";
 import { useEffect } from "react";
 import type { QueryResult } from "./workspace";
 import { execution, inference, label } from "./workspace";
 import { stages, stageStatus, type Stage } from "./evidence-path";
 
-export default function Inspector({ result, pending, details, focusStage }: {
-  result: QueryResult | null; pending: boolean; details: boolean; focusStage: Stage | null;
+export default function Inspector({ result, pending, details, focusStage, returnToQuestion }: {
+  result: QueryResult | null; pending: boolean; details: boolean; focusStage: Stage | null; returnToQuestion: () => void;
 }) {
   useEffect(() => {
     if (focusStage && result) document.getElementById("trace-stage-" + focusStage)?.focus();
@@ -40,6 +40,7 @@ export default function Inspector({ result, pending, details, focusStage }: {
           </li>;
         })}
       </ol>
+      <button className="text-button inspector-return" onClick={returnToQuestion}><ArrowLeft size={16}/> Return to question</button>
     </section>
     <div className="stack">
       <section className="surface context">
