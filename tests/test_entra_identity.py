@@ -129,6 +129,21 @@ class EntraTests(TestCase):
         self.exchange.assert_called_once()
         self.assertEqual(self.federated_count(), 1)
 
+    def test_long_authorization_code_remains_bounded_and_single_use(self):
+        attempt = self.identity.begin()
+        callback = {"state": attempt.state, "browser_binding": attempt.browser_binding}
+        with self.assertRaisesRegex(IdentityRejected, "Invalid sign-in callback"):
+            self.identity.complete(code="a" * 8193, **callback)
+        self.exchange.assert_not_called()
+        self.exchange.return_value = self.signed(attempt.nonce)
+        code = "a" * 3072
+        self.identity.complete(code=code, **callback)
+        self.assertEqual(self.exchange.call_args.args[0], code)
+        with self.assertRaisesRegex(IdentityRejected, "Invalid sign-in callback"):
+            self.identity.complete(code=code, **callback)
+        self.exchange.assert_called_once()
+        self.assertEqual(self.federated_count(), 1)
+
     def test_token_boundaries_with_known_identity_fixtures(self):
         now = int(time.time())
         for claim, value in (

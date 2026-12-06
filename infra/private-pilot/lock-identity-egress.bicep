@@ -20,21 +20,8 @@ resource identity 'Microsoft.Network/networkSecurityGroups/securityRules@2024-05
   }
 }
 
-resource dns 'Microsoft.Network/networkSecurityGroups/securityRules@2024-05-01' = {
-  parent: nsg
-  name: 'azure-platform-dns'
-  properties: {
-    direction: 'Outbound'
-    priority: 110
-    access: 'Allow'
-    protocol: '*'
-    sourceAddressPrefix: '*'
-    sourcePortRange: '*'
-    destinationAddressPrefix: 'AzurePlatformDNS'
-    destinationPortRange: '53'
-  }
-}
-
+// Azure-provided DNS is available independently of general NSG deny rules.
+// AzurePlatformDNS accepts an explicit Deny, so no Allow is required.
 resource metadata 'Microsoft.Network/networkSecurityGroups/securityRules@2024-05-01' = {
   parent: nsg
   name: 'deny-platform-metadata'
@@ -55,7 +42,6 @@ resource deny 'Microsoft.Network/networkSecurityGroups/securityRules@2024-05-01'
   name: 'deny-other-egress'
   dependsOn: [
     identity
-    dns
     metadata
   ]
   properties: {

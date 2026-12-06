@@ -23,6 +23,9 @@ _PROOF = re.compile(r"[A-Za-z0-9_-]{43}")
 _MAX_PENDING = 128
 _ATTEMPT_TTL = 300
 _SESSION_TTL = 900
+# OAuth leaves authorization code length unspecified. Keep a bounded local
+# input limit without rejecting the longer codes issued by the live tenant.
+_MAX_AUTHORIZATION_CODE = 8192
 KEY_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
@@ -174,7 +177,7 @@ class EntraIdentity:
     def complete_session(self, *, state: str, browser_binding: str, code: str) -> BrokerSession:
         if (not isinstance(state, str) or not _PROOF.fullmatch(state)
                 or not isinstance(browser_binding, str) or not _PROOF.fullmatch(browser_binding)
-                or not isinstance(code, str) or not 1 <= len(code) <= 2048
+                or not isinstance(code, str) or not 1 <= len(code) <= _MAX_AUTHORIZATION_CODE
                 or not code.isascii() or not code.isprintable() or " " in code):
             raise IdentityRejected("Invalid sign-in callback.")
         key = _digest(state)

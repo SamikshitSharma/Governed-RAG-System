@@ -77,7 +77,6 @@ $allowed = @(
     "$groupId/providers/Microsoft.Network/networkInterfaces/$vm-nic",
     "$groupId/providers/Microsoft.Network/networkSecurityGroups/$vm-nsg",
     "$groupId/providers/Microsoft.Network/networkSecurityGroups/$vm-nsg/securityRules/entra-authority-https",
-    "$groupId/providers/Microsoft.Network/networkSecurityGroups/$vm-nsg/securityRules/azure-platform-dns",
     "$groupId/providers/Microsoft.Network/networkSecurityGroups/$vm-nsg/securityRules/deny-platform-metadata",
     "$groupId/providers/Microsoft.Network/networkSecurityGroups/$vm-nsg/securityRules/deny-other-egress",
     "$groupId/providers/Microsoft.Network/publicIPAddresses/$vm-ssh",
