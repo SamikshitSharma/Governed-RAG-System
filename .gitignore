@@ -4,6 +4,9 @@ node_modules/
 .env.*
 !.env.example
 !.env.template
+# Local demonstration credentials must remain outside the checkout.
+*.token
+identities.json
 .next/
 __pycache__/
 *.pyc
@@ -19,6 +22,7 @@ vector_db/*
 
 # Runtime logs and audit traces may contain prompts, retrieved evidence, or local paths.
 logs/
+*.log
 
 # Generated presentation/document render artifacts.
 pptx_artifacts/
@@ -30,3 +34,25 @@ lo_profile/
 
 # TypeScript incremental build cache.
 tsconfig.tsbuildinfo
+
+# Private local environments and databases.
+.secrets/
+.operation-*-runtime/
+*.key
+*.pem
+*.pfx
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.db
+*.db-*
+embedding-cache*/
+private-documents/
+Research_Evidence/
+
+.next-operation08/
+.next-operation09/
+.next-operation09d/
+.next-operation10a/
+.next-engineering/

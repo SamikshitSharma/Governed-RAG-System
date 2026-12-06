@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Sequence
 
 from config import (
+    ROLES_CONFIG,
     RAW_DOCUMENTS_DIR,
     VECTOR_DB_DIR,
     ensure_directories,
@@ -122,6 +123,7 @@ class DocumentProcessor:
         source_url: str = "",
         document_name: str | None = None,
         source_path_override: str | None = None,
+        authority_override: str | None = None,
     ) -> List[DocumentChunk]:
         file_path = Path(file_path)
         source_document_name = document_name or file_path.name
@@ -138,6 +140,11 @@ class DocumentProcessor:
             source_url=source_url,
             document_name=source_document_name,
         )
+        if authority_override is not None:
+            if authority_override not in ROLES_CONFIG["authorities"]:
+                raise ValueError("Unrecognized document authority.")
+            base_metadata["authority"] = authority_override
+            base_metadata["allowed_roles"] = get_roles_for_authority(authority_override)
         sections = self.extract_sections(pages)
 
         document_chunks: List[DocumentChunk] = []
@@ -607,6 +614,7 @@ def ingest_document_file(
     source_url: str = "",
     document_name: str | None = None,
     source_path_override: str | None = None,
+    authority_override: str | None = None,
 ) -> Dict[str, object]:
     ensure_directories()
     file_path = Path(file_path)
@@ -623,6 +631,7 @@ def ingest_document_file(
         source_url=source_url,
         document_name=document_name,
         source_path_override=source_path_override,
+        authority_override=authority_override,
     )
     storage_stats = _persist_chunks(chunks, clear_existing=clear_existing)
     doc_id = chunks[0].metadata.doc_id if chunks else processor._default_doc_id(file_path)

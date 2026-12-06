@@ -1,0 +1,20 @@
+[Unit]
+Description=Governed RAG private pilot
+Requires=docker.service
+After=docker.service network-online.target
+RequiresMountsFor=/srv/governed-state
+ConditionPathIsMountPoint=/srv/governed-state
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/governed-rag
+EnvironmentFile=/etc/governed-rag/private-pilot.env
+ExecStartPre=/bin/sh /opt/governed-rag/verify-host.sh
+ExecStart=/usr/bin/docker compose --project-name governed-rag-private-pilot up -d --wait --wait-timeout 90
+ExecStop=/usr/bin/docker compose --project-name governed-rag-private-pilot stop
+TimeoutStartSec=120
+TimeoutStopSec=70
+
+[Install]
+WantedBy=multi-user.target

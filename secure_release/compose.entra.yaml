@@ -1,0 +1,28 @@
+# Optional private TLS profile. Merge with compose.yaml after operator approval.
+services:
+  edge:
+    volumes:
+      - type: bind
+        source: ./nginx-entra.conf
+        target: /etc/nginx/nginx.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${RAG_ENTRA_TLS_DIR:?Set the private TLS material directory}
+        target: /run/entra-tls
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8081/api/health"]
+  api:
+    environment:
+      RAG_ENTRA_CONFIG: /run/entra
+    volumes:
+      - type: bind
+        source: ${RAG_ENTRA_API_DIR:?Set the private Entra material directory}
+        target: /run/entra
+        read_only: true
+        bind:
+          create_host_path: false

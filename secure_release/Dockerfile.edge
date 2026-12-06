@@ -1,0 +1,8 @@
+FROM docker.io/library/nginx:stable-alpine@sha256:0616b208d25086f7a903e993626c56193787307fec4423bf7d3ce77194d2b1c5
+RUN apk add --no-cache busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32 \
+      libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 zlib=1.4-r0 \
+      libexpat=2.11.0-r0 libxml2=2.13.9-r5
+COPY nginx.conf /etc/nginx/nginx.conf
+USER 101:101
+HEALTHCHECK --interval=15s --timeout=4s --start-period=30s CMD ["wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+ENTRYPOINT ["nginx", "-g", "daemon off;"]

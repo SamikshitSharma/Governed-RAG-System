@@ -1,0 +1,24 @@
+FROM docker.io/library/node:24-alpine@sha256:a9de004a1475c9773927f37f844bae1d3d0fbe9a8b3a9bd68c3e259c45d2292e AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY next.config.mjs next-env.d.ts tsconfig.json postcss.config.js tailwind.config.ts ./
+COPY app/ ./app/
+COPY public/ ./public/
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN npm run build
+
+FROM docker.io/library/node:24-alpine@sha256:a9de004a1475c9773927f37f844bae1d3d0fbe9a8b3a9bd68c3e259c45d2292e
+WORKDIR /app
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=127.0.0.1 PORT=3000 \
+    GOVERNED_RAG_RELEASE=1 BACKEND_API_BASE_URL=http://127.0.0.1:8000 NODE_OPTIONS=--max-old-space-size=384
+RUN apk add --no-cache busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32 \
+      libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 zlib=1.4-r0 \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-v1.22.22 \
+    && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
+COPY --from=build /app/.next/standalone/ ./
+COPY --from=build /app/.next/static/ ./.next/static/
+COPY --from=build /app/public/ ./public/
+USER 1000:1000
+HEALTHCHECK --interval=15s --timeout=4s --start-period=30s CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/health',{signal:AbortSignal.timeout(3000)}).then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+CMD ["node", "server.js"]

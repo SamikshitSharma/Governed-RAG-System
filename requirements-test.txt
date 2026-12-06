@@ -1,0 +1,3 @@
+-r requirements.txt
+# Matches the Anthropic 2.14.0 transport used by the provider test.
+httpx2==2.16.2

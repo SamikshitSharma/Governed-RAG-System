@@ -1,1134 +1,480 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import {
-  AlertTriangle,
-  BarChart3,
-  CheckCircle2,
-  CircleGauge,
-  Database,
-  FileSearch,
-  Gavel,
-  Loader2,
-  LockKeyhole,
-  Moon,
-  PanelRight,
-  RefreshCw,
-  Send,
-  ShieldCheck,
-  Sparkles,
-  Sun,
-  X,
-  XCircle,
-} from "lucide-react";
+import { Activity, ArrowRight, BookOpen, Database, FlaskConical, GitBranch, LogOut, Menu, Settings2, ShieldCheck, X } from "lucide-react";
+import Image from "next/image";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import Assistant from "./assistant";
+import CatalogPanel, { AuditPanel } from "./catalog-panel";
+import Inspector from "./inspector";
+import LegacyAdmin from "./legacy-admin";
+import ResearchPanel from "./research-panel";
+import ProvenanceMark, { academicTitle } from "./provenance-mark";
+import archivalPlates from "./assets/archival-plates.webp";
+import { corpusName, inference, label, readJson } from "./workspace";
+import type { QueryResult, Research, Send, System } from "./workspace";
+import type { Stage } from "./evidence-path";
 
-type Role = "public" | "auditor" | "manager" | "executive";
-type ThemeMode = "dark" | "light";
-type QueryState = "idle" | "processing" | "answer" | "refusal" | "error";
+type Identity = { role: string; subject?: string; can_revoke?: boolean; session_tag?: string };
+type Session = Identity & { token?: string; epoch: number };
+type Health = "Checking" | "Online" | "Unavailable";
+type Theme = "system" | "light" | "dark";
+const csrfHeaders = { "X-Governed-CSRF": "same-origin" };
 
-type SourceTrace = {
-  chunk_id?: string;
-  document_name?: string;
-  document_type?: string;
-  source_path?: string;
-  source_url?: string;
-  page_number?: number;
-  clause_type?: string;
-  similarity_score?: number;
-  authority?: string;
-};
+const navigation = [
+  { id: "assistant", name: "Knowledge Assistant", icon: BookOpen },
+  { id: "inspector", name: "Governance Inspector", icon: GitBranch },
+  { id: "knowledge", name: "Knowledge Base", icon: Database },
+  { id: "audit", name: "Administrative Audit", capability: "mutation_audit_access", icon: ShieldCheck },
+  { id: "research", name: "Research Laboratory", capability: "research_access", icon: FlaskConical },
+  { id: "system", name: "System & account", icon: Settings2 },
+] as const;
 
-type StreamEvent =
-  | {
-      type: "status";
-      status: string;
-      request_id?: string;
+type View = typeof navigation[number]["id"];
+
+function Masthead({ health, theme, changeTheme, account }: {
+  health: Health; theme: Theme; changeTheme: (theme: Theme) => void;
+  account?: ReactNode;
+}) {
+  return <header className="masthead">
+    <div className="masthead-line frame">
+      <div className="brand"><ProvenanceMark className="brand-mark"/><span>Governed RAG</span></div>
+      <div className="top-actions">
+        <span className={"connection " + health.toLowerCase()}><Activity size={15} aria-hidden="true"/>
+          <span>Local API · {health}</span></span>
+        <label className="theme"><span className="sr-only">Theme</span>
+          <select value={theme} onChange={event => changeTheme(event.target.value as Theme)}>
+            <option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option>
+          </select>
+        </label>
+        {account}
+      </div>
+    </div>
+  </header>;
+}
+
+function SystemPanel({ system, session, health, retry, signOut }: {
+  system: System | null; session: Session; health: Health; retry: () => void; signOut: () => void;
+}) {
+  return <div className="system-folio">
+    <section className="surface runtime-sheet">
+      <div className="section-heading"><h2>Runtime</h2><button className="secondary" onClick={retry}>Refresh status</button></div>
+      <dl className="definition-grid">
+        <div><dt>Local API</dt><dd>{health}</dd></div>
+        <div><dt>Profile</dt><dd>{system ? label(system.profile ?? "legacy") : "Unavailable"}</dd></div>
+        <div><dt>Active corpus</dt><dd>{system?.corpus ?? "Unavailable"}</dd></div>
+        <div><dt>Catalog generation</dt><dd>{system?.catalog_generation ?? "Unavailable"}</dd></div>
+        <div><dt>Configured storage</dt><dd>{system?.configured_vector_store ?? "Unavailable"}</dd></div>
+        <div><dt>Active storage</dt><dd>{system?.vector_store ?? "Unavailable"}</dd></div>
+        <div><dt>Learned index</dt><dd>{system ? system.learned_index ?? "Unavailable" : "Checking"}</dd></div>
+        <div><dt>Local representation</dt><dd>{system?.local_fallback ?? "Unavailable"}</dd></div>
+        <div><dt>Configured inference</dt><dd>{system ? inference(system.configured_inference) : "Unavailable"}</dd></div>
+        <div><dt>Provider configuration</dt><dd>{system?.provider_status ? label(system.provider_status) : "Unavailable"}</dd></div>
+      </dl>
+      <p className="muted">Each query result shows which inference and verification actually ran.</p>
+    </section>
+    <section className="surface account-sheet">
+      <div className="section-heading"><h2>Account</h2><button className="secondary" onClick={signOut}><LogOut size={16}/> Sign out</button></div>
+      <dl className="definition-grid">
+        <div><dt>Principal</dt><dd>{session.subject ?? "Legacy local identity"}</dd></div>
+        <div><dt>Role</dt><dd>{label(session.role)}</dd></div>
+        <div><dt>Session</dt><dd>Authenticated on this workstation</dd></div>
+      </dl>
+    </section>
+  </div>;
+}
+
+function LegacyInventory({ send, admin }: { send: Send; admin: boolean }) {
+  const [state, setState] = useState<{ names: string[]; count: number } | null>(null);
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision(value => value + 1);
+  useEffect(() => {
+    const ctrl = new AbortController();
+    Promise.all([
+      send("/api/documents", {signal: ctrl.signal}).then(readJson<{documents: string[]}>),
+      send("/api/vector-stats", {signal: ctrl.signal}).then(readJson<{total_chunks: number}>),
+    ]).then(([list, stats]) => { if (!ctrl.signal.aborted) { setError(""); setState({names: list.documents, count: stats.total_chunks}); } })
+      .catch(() => { if (!ctrl.signal.aborted) { setState(null); setError("The authorized inventory is unavailable."); } });
+    return () => ctrl.abort();
+  }, [send, revision]);
+  return <div className="stack">
+    <section className="surface">
+      <div className="section-heading"><h2>Authorized documents</h2><button className="secondary" onClick={refresh}>Refresh inventory</button></div>
+      {error ? <p role="alert">{error}</p> : state ? <>
+        <p className="muted">{state.names.length} documents · {state.count} chunks</p>
+        <ul className="document-list">{state.names.map(name => <li key={name}>{name}</li>)}</ul>
+        {!state.names.length && <p>No documents are available to your role.</p>}
+      </> : <p role="status">Loading inventory…</p>}
+    </section>
+    {admin && <LegacyAdmin send={send} refresh={refresh}/>}
+  </div>;
+}
+
+function ResearchView({ send }: { send: Send }) {
+  const [research, setResearch] = useState<Research | null>(null);
+  const [error, setError] = useState(false);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const ctrl = new AbortController();
+    send("/api/research-summary", {signal: ctrl.signal}).then(readJson<Research>)
+      .then(data => { if (!ctrl.signal.aborted) setResearch(data); })
+      .catch(() => { if (!ctrl.signal.aborted) setError(true); });
+    return () => ctrl.abort();
+  }, [send, revision]);
+  if (research) return <ResearchPanel data={research}/>;
+  return <section className="surface">{error ? <><p role="alert">Verified research evidence is unavailable.</p>
+    <button className="secondary" onClick={() => { setError(false); setRevision(value => value + 1); }}>Retry</button></> :
+    <p role="status">Checking research artifact integrity…</p>}</section>;
+}
+
+function Workspace({ session, health, theme, changeTheme, endSession, revokeSession }: {
+  session: Session; health: Health; endSession: (epoch: number, message: string) => void;
+  revokeSession: (value: Session) => void; theme: Theme; changeTheme: (theme: Theme) => void;
+}) {
+  const sessionControl = useRef<AbortController | null>(null);
+  const [view, setView] = useState<View>("assistant");
+  const [focusStage, setFocusStage] = useState<Stage | null>(null);
+  const [focusDocument, setFocusDocument] = useState<string>();
+  const [menu, setMenu] = useState(false);
+  const [system, setSystem] = useState<System | null>(null);
+  const [systemError, setSystemError] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [result, setResult] = useState<QueryResult | null>(null);
+  const [queryPending, setQueryPending] = useState(false);
+  const [catalogEpoch, setCatalogEpoch] = useState(0);
+  const generation = useRef<number>();
+  const title = useRef<HTMLHeadingElement>(null);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    sessionControl.current = new AbortController();
+    const current = sessionControl.current;
+    return () => current.abort();
+  }, []);
+
+  const send: Send = useCallback(async (path, init) => {
+    const current = sessionControl.current;
+    if (!current || current.signal.aborted) throw new DOMException("Ended session", "AbortError");
+    const signal = init?.signal ? AbortSignal.any([init.signal, current.signal]) : current.signal;
+    const headers = new Headers(init?.headers);
+    if (session.session_tag) {
+      headers.set("X-Governed-Session", session.session_tag);
+      headers.set("X-Governed-CSRF", csrfHeaders["X-Governed-CSRF"]);
+    } else {
+      headers.set("Authorization", "Bearer " + session.token);
     }
-  | {
-      type: "chunk";
-      content: string;
-      index: number;
-      queryId?: string;
-      query_id?: string;
+    const response = await fetch(path, { ...init, headers, cache: "no-store", signal });
+    signal.throwIfAborted();
+    if (response.status === 401) {
+      current.abort();
+      endSession(session.epoch, "Your session expired or was revoked. Sign in again.");
+      throw new DOMException("Ended session", "AbortError");
     }
-  | {
-      type: "complete";
-      decision?: string;
-      sources?: string[];
-      queryId?: string;
-      query_id?: string;
-      risk?: string;
-      trust_score?: number;
-      faithfulness_score?: number;
-      refusal_reason?: string | null;
-      retrieval_metadata?: SourceTrace[];
+    return response;
+  }, [session.token, session.session_tag, session.epoch, endSession]);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    let checking = false;
+    async function check() {
+      if (checking) return;
+      checking = true;
+      try {
+        const current = await send("/api/system", {signal: ctrl.signal}).then(readJson<System>);
+        if (ctrl.signal.aborted) return;
+        if (generation.current !== current.catalog_generation) {
+          generation.current = current.catalog_generation;
+          setResult(previous => previous && (previous.terminal.governance.catalog_generation ?? -1) < (current.catalog_generation ?? -1) ? null : previous);
+        }
+        setSystem(current);
+        setSystemError(false);
+      } catch {
+        if (!ctrl.signal.aborted) { setSystem(null); setSystemError(true); setResult(null); }
+      } finally { checking = false; }
     }
-  | {
-      type: "refusal";
-      reason: string;
-      risk?: string;
-      trust_score?: number;
-      faithfulness_score?: number;
-      refusal_reason?: string | null;
-      retrieval_metadata?: SourceTrace[];
-    }
-  | {
-      type: "error";
-      message: string;
-      request_id?: string;
-    };
+    void check();
+    const interval = window.setInterval(() => void check(), 8_000);
+    window.addEventListener("focus", check);
+    return () => { ctrl.abort(); window.clearInterval(interval); window.removeEventListener("focus", check); };
+  }, [send, revision]);
 
-type VectorStats = {
-  backend?: string;
-  collection_name?: string;
-  total_chunks?: number;
-  storage_target?: string;
-};
-
-type HealthState = {
-  backend: "checking" | "online" | "offline";
-  chroma: "checking" | "online" | "offline";
-  documents: "checking" | "online" | "offline";
-  vectorStats: VectorStats | null;
-  documentsCount: number | null;
-  checkedAt: string | null;
-};
-
-type QueryResult = {
-  state: QueryState;
-  question: string;
-  answer: string;
-  status: string;
-  queryId?: string;
-  requestId?: string;
-  risk?: string;
-  trustScore?: number;
-  faithfulnessScore?: number;
-  refusalReason?: string | null;
-  sources: string[];
-  traces: SourceTrace[];
-  error?: string;
-};
-
-const apiBaseUrl = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
-
-const roles: Record<
-  Role,
-  {
-    label: string;
-    summary: string;
-    clearance: string;
-    canAccess: string[];
-    likelyRefuses: string[];
+  function open(next: View, stage: Stage | null = null, document?: string) {
+    setView(next);
+    setFocusStage(stage);
+    setFocusDocument(document);
+    setMenu(false);
+    if (!stage) requestAnimationFrame(() => title.current?.focus());
   }
-> = {
-  public: {
-    label: "Public",
-    summary: "Lowest clearance. Public-safe answers only.",
-    clearance: "Public corpus",
-    canAccess: ["Public summaries", "Non-sensitive policy facts"],
-    likelyRefuses: ["Confidential NDA clauses", "Restricted financial terms"],
-  },
-  auditor: {
-    label: "Auditor",
-    summary: "Evidence-first access for compliance review.",
-    clearance: "Audit evidence",
-    canAccess: ["Clause references", "Controls and review trails"],
-    likelyRefuses: ["Executive-only strategy", "Unverified claims"],
-  },
-  manager: {
-    label: "Manager",
-    summary: "Operational access for team-level decisions.",
-    clearance: "Departmental knowledge",
-    canAccess: ["Operational clauses", "Managed team knowledge"],
-    likelyRefuses: ["Board-only details", "Low-confidence answers"],
-  },
-  executive: {
-    label: "Executive",
-    summary: "Broadest role for high-level business decisions.",
-    clearance: "Executive knowledge",
-    canAccess: ["Strategic summaries", "High-authority documents"],
-    likelyRefuses: ["Unsupported statements", "Faithfulness failures"],
-  },
-};
 
-const roleOptions = Object.entries(roles) as Array<[Role, (typeof roles)[Role]]>;
+  function signOut() {
+    sessionControl.current?.abort();
+    revokeSession(session);
+  }
 
-const emptyResult: QueryResult = {
-  state: "idle",
-  question: "",
-  answer: "",
-  status: "Ready",
-  sources: [],
-  traces: [],
-};
+  const visible = navigation.filter(item => !("capability" in item) || system?.[item.capability] === true);
+  const route = visible.find(item => item.id === view) ?? visible[0];
 
-const cn = (...classes: Array<string | false | null | undefined>) =>
-  classes.filter(Boolean).join(" ");
+  const publish = useCallback((next: QueryResult | null) => {
+    if (sessionControl.current?.signal.aborted) return;
+    if (next && (next.terminal.governance.catalog_generation ?? Infinity) < (generation.current ?? 0)) return;
+    setResult(next);
+  }, []);
 
-const formatPercent = (value?: number) =>
-  typeof value === "number" ? `${Math.round(value * 100)}%` : "Not returned";
+  function catalogChanged() {
+    setResult(null);
+    setCatalogEpoch(value => value + 1);
+    setRevision(value => value + 1);
+  }
 
-const formatRisk = (risk?: string) =>
-  risk ? risk.replaceAll("_", " ").replace(/^\w/, (letter) => letter.toUpperCase()) : "Reviewed";
-
-const formatLabel = (value?: string | null) =>
-  value ? value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()) : "Not specified";
-
-const normalizeQueryId = (event: { queryId?: string; query_id?: string }) =>
-  event.queryId ?? event.query_id;
-
-const appendChunk = (current: string, next: string) => {
-  if (!current) return next;
-  if (!next || /\s$/.test(current) || /^[\s,.;:!?)]/.test(next)) return `${current}${next}`;
-  return `${current} ${next}`;
-};
-
-const sourceName = (trace: SourceTrace | undefined, fallback: string, index: number) =>
-  trace?.document_name || fallback || `Evidence ${index + 1}`;
-
-function ScoreRing({
-  label,
-  value,
-  tone = "cyan",
-}: {
-  label: string;
-  value?: number;
-  tone?: "cyan" | "emerald" | "amber";
-}) {
-  const percent = typeof value === "number" ? Math.max(0, Math.min(100, Math.round(value * 100))) : 0;
-  const color =
-    tone === "emerald" ? "#10b981" : tone === "amber" ? "#f59e0b" : "#06b6d4";
-
-  return (
-    <div className="flex items-center gap-3 rounded-2xl border border-slate-200/60 bg-white/70 p-3 shadow-sm transition dark:border-white/10 dark:bg-white/[0.04]">
-      <div
-        className="grid h-12 w-12 place-items-center rounded-full text-xs font-semibold text-slate-900 dark:text-white"
-        style={{
-          background: `conic-gradient(${color} ${percent * 3.6}deg, rgba(148,163,184,.22) 0deg)`,
-        }}
-      >
-        <div className="grid h-9 w-9 place-items-center rounded-full bg-white dark:bg-[#10131a]">
-          {typeof value === "number" ? percent : "--"}
+  return <div className="workspace">
+    <Masthead health={health} theme={theme} changeTheme={changeTheme} account={<div className="account-controls">
+      <span className="account-role" title={session.subject}>{label(session.role)}</span>
+      <button className="icon-button" type="button" title="Sign out" aria-label="Sign out" onClick={signOut}><LogOut size={17}/></button>
+    </div>}/>
+      <div className="nav-line" onKeyDown={event => {
+        if (event.key === "Escape" && menu) { setMenu(false); menuTrigger.current?.focus(); }
+      }}>
+        <div className="frame nav-frame">
+          <button ref={menuTrigger} className="menu-toggle" type="button" aria-controls="workspace-nav" aria-expanded={menu}
+            onClick={() => setMenu(value => !value)}>
+            {menu ? <X size={17}/> : <Menu size={17}/>} Workspace menu
+          </button>
+          <nav id="workspace-nav" aria-label="Workspace" className={menu ? "workspace-nav open" : "workspace-nav"}>
+            {visible.map(({id, name, icon: Icon}) => <button type="button" key={id}
+              aria-current={route.id === id ? "page" : undefined} onClick={() => open(id)}><Icon size={17} aria-hidden="true"/>{name}</button>)}
+          </nav>
         </div>
       </div>
-      <div>
-        <p className="text-xs uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">{label}</p>
-        <p className="text-sm font-medium text-slate-950 dark:text-white">{formatPercent(value)}</p>
+    <main id="main-content" className="main-content" tabIndex={-1}>
+      <header className="page-heading">
+        <h1 tabIndex={-1} ref={title}>{route.name}</h1>
+        {system && <span className="context-label">{corpusName(system.corpus)}</span>}
+      </header>
+      {systemError && <div className="notice alert" role="alert">Workspace permissions and runtime details are temporarily unavailable.
+        <button className="secondary" onClick={() => setRevision(value => value + 1)}>Retry</button></div>}
+      <div hidden={route.id !== "assistant"}>
+        <Assistant send={send} system={system} result={result} onResult={publish} visible={route.id === "assistant"} role={session.role}
+          onPending={setQueryPending} inspect={stage => open("inspector", stage ?? null)} catalogEpoch={catalogEpoch}
+          openDocument={id => open("knowledge", null, id)}/>
       </div>
-    </div>
-  );
-}
-
-function StatusPill({
-  state,
-  label,
-}: {
-  state: "checking" | "online" | "offline";
-  label: string;
-}) {
-  const isOnline = state === "online";
-  const isChecking = state === "checking";
-
-  return (
-    <div
-      className={cn(
-        "inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition",
-        isOnline &&
-          "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200",
-        isChecking &&
-          "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-200",
-        state === "offline" &&
-          "border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-200",
-      )}
-    >
-      <span
-        className={cn(
-          "h-2 w-2 rounded-full",
-          isOnline && "bg-emerald-500 shadow-[0_0_14px_rgba(16,185,129,.75)]",
-          isChecking && "bg-amber-500",
-          state === "offline" && "bg-rose-500",
-        )}
-      />
-      {label}
-    </div>
-  );
-}
-
-function MetricCard({
-  icon: Icon,
-  label,
-  value,
-  detail,
-}: {
-  icon: typeof Database;
-  label: string;
-  value: string;
-  detail: string;
-}) {
-  return (
-    <div className="rounded-2xl border border-slate-200/70 bg-white/75 p-4 shadow-sm transition dark:border-white/10 dark:bg-white/[0.045]">
-      <div className="mb-4 flex items-center justify-between">
-        <div className="grid h-10 w-10 place-items-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
-          <Icon className="h-4 w-4" />
-        </div>
-      </div>
-      <p className="text-xs uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">{label}</p>
-      <p className="mt-2 text-2xl font-semibold tracking-tight text-slate-950 dark:text-white">{value}</p>
-      <p className="mt-1 truncate text-sm text-slate-500 dark:text-slate-400">{detail}</p>
-    </div>
-  );
+      {route.id === "inspector" && <Inspector result={result} pending={queryPending} details={Boolean(system?.inspect_details)}
+        focusStage={focusStage} returnToQuestion={() => open("assistant")}/>}
+      {route.id === "knowledge" && (system?.catalog ?
+        <CatalogPanel send={send} admin={system.admin} history={Boolean(system.history_access)}
+          generation={system.catalog_generation} onMutation={catalogChanged} initialDocument={focusDocument}/> :
+        system ? <LegacyInventory send={send} admin={system.admin}/> : <p role="status">Waiting for catalog permissions…</p>)}
+      {route.id === "audit" && <AuditPanel send={send}/>}
+      {route.id === "research" && <ResearchView send={send}/>}
+      {route.id === "system" && <SystemPanel health={health} system={system} session={session}
+        retry={() => setRevision(value => value + 1)} signOut={signOut}/>}
+    </main>
+  </div>;
 }
 
 export default function Home() {
-  const [theme, setTheme] = useState<ThemeMode>("dark");
-  const [role, setRole] = useState<Role>("auditor");
-  const [question, setQuestion] = useState("");
-  const [result, setResult] = useState<QueryResult>(emptyResult);
-  const [isQuerying, setIsQuerying] = useState(false);
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const [themeReady, setThemeReady] = useState(false);
-  const [health, setHealth] = useState<HealthState>({
-    backend: "checking",
-    chroma: "checking",
-    documents: "checking",
-    vectorStats: null,
-    documentsCount: null,
-    checkedAt: null,
-  });
-
-  const abortRef = useRef<AbortController | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const refreshInFlightRef = useRef(false);
-
-  const isDark = theme === "dark";
-  const selectedRole = roles[role];
-  const evidence: SourceTrace[] = result.traces.length
-    ? result.traces
-    : result.sources.map((source) => ({ document_name: source }));
-
-  const lastQueryStatus = useMemo(() => {
-    if (result.state === "answer") return "Answered";
-    if (result.state === "refusal") return "Refused";
-    if (result.state === "error") return "Failed";
-    if (result.state === "processing") return "Processing";
-    return "No query yet";
-  }, [result.state]);
-
-  const hasIndexedData =
-    (health.vectorStats?.total_chunks ?? 0) > 0 || (health.documentsCount ?? 0) > 0;
-
-  const systemState = useMemo(() => {
-    if (health.backend === "checking" || health.chroma === "checking" || health.documents === "checking") {
-      return {
-        tone: "checking",
-        headline: "Checking governed RAG services",
-        detail: "Backend connectivity, vector database, and data presence are being verified automatically.",
-      };
-    }
-
-    if (!apiBaseUrl) {
-      return {
-        tone: "offline",
-        headline: "API connection is not configured",
-        detail: "NEXT_PUBLIC_API_URL is required before governed queries can run from this dashboard.",
-      };
-    }
-
-    if (health.backend === "offline") {
-      return {
-        tone: "offline",
-        headline: "Backend is unreachable",
-        detail: "Governed queries are paused until the Azure-hosted API responds to health checks.",
-      };
-    }
-
-    if (health.chroma === "offline") {
-      return {
-        tone: "degraded",
-        headline: "Vector database is not ready",
-        detail: "Answers may be unavailable because the retrieval index is not responding.",
-      };
-    }
-
-    if (health.documents === "offline" || !hasIndexedData) {
-      return {
-        tone: "degraded",
-        headline: "Knowledge data is not visible",
-        detail: "The backend is online, but indexed chunks or source documents are not currently reported.",
-      };
-    }
-
-    return {
-      tone: "ready",
-      headline: "System ready for governed queries",
-      detail: "Backend, vector database, and indexed knowledge are all visible inside this command center.",
-    };
-  }, [hasIndexedData, health.backend, health.chroma, health.documents]);
+  const [session, setSession] = useState<Session | null>(null);
+  const [health, setHealth] = useState<Health>("Checking");
+  const [theme, setTheme] = useState<Theme>("system");
+  const [notice, setNotice] = useState("");
+  const [signingIn, setSigningIn] = useState(false);
+  const [entra, setEntra] = useState(false);
+  const [revoking, setRevoking] = useState<string>();
+  const [checkingIdentity, setCheckingIdentity] = useState(false);
+  const tokenInput = useRef<HTMLInputElement>(null);
+  const entraButton = useRef<HTMLButtonElement>(null);
+  const identityChannel = useRef<BroadcastChannel | null>(null);
+  const epoch = useRef(0);
 
   useEffect(() => {
-    const savedTheme = window.localStorage.getItem("governed-rag-theme");
-    const nextTheme =
-      savedTheme === "light" || savedTheme === "dark"
-        ? savedTheme
-        : window.matchMedia("(prefers-color-scheme: light)").matches
-          ? "light"
-          : "dark";
-
-    setTheme(nextTheme);
-    setThemeReady(true);
+    try {
+      const stored = localStorage.getItem("governed-rag.theme");
+      if (stored === "dark" || stored === "light") setTheme(stored);
+    } catch { /* The system theme remains available without browser storage. */ }
+    const ctrl = new AbortController();
+    const check = () => fetch("/api/health", {signal: ctrl.signal, cache: "no-store"})
+      .then(response => { if (!ctrl.signal.aborted) setHealth(response.ok ? "Online" : "Unavailable"); })
+      .catch(() => { if (!ctrl.signal.aborted) setHealth("Unavailable"); });
+    void check();
+    const timer = window.setInterval(check, 15_000);
+    return () => { ctrl.abort(); window.clearInterval(timer); };
   }, []);
 
   useEffect(() => {
-    if (!themeReady) return;
-    document.documentElement.classList.toggle("dark", isDark);
-    document.documentElement.style.colorScheme = isDark ? "dark" : "light";
-    window.localStorage.setItem("governed-rag-theme", theme);
-  }, [isDark, theme, themeReady]);
-
-  const toggleTheme = () => {
-    setTheme((current) => (current === "dark" ? "light" : "dark"));
-  };
-
-  const refreshStatus = useCallback(async () => {
-    if (refreshInFlightRef.current) return;
-    refreshInFlightRef.current = true;
-    setIsRefreshing(true);
-
-    if (!apiBaseUrl) {
-      setHealth({
-        backend: "offline",
-        chroma: "offline",
-        documents: "offline",
-        vectorStats: null,
-        documentsCount: null,
-        checkedAt: new Date().toLocaleTimeString(),
-      });
-      refreshInFlightRef.current = false;
-      setIsRefreshing(false);
-      return;
-    }
-
-    setHealth((current) => ({
-      ...current,
-      backend: "checking",
-      chroma: "checking",
-      documents: "checking",
-    }));
-
-    try {
-      const [backendResult, vectorResult, documentsResult] = await Promise.allSettled([
-        fetch(`${apiBaseUrl}/health`, { cache: "no-store" }),
-        fetch(`${apiBaseUrl}/vector-stats`, { cache: "no-store" }),
-        fetch(`${apiBaseUrl}/documents`, { cache: "no-store" }),
-      ]);
-
-      let vectorStats: VectorStats | null = null;
-      let documentsCount: number | null = null;
-
-      if (vectorResult.status === "fulfilled" && vectorResult.value.ok) {
-        vectorStats = (await vectorResult.value.json()) as VectorStats;
-      }
-
-      if (documentsResult.status === "fulfilled" && documentsResult.value.ok) {
-        const payload = (await documentsResult.value.json()) as { documents?: string[] };
-        documentsCount = payload.documents?.length ?? 0;
-      }
-
-      setHealth({
-        backend:
-          backendResult.status === "fulfilled" && backendResult.value.ok ? "online" : "offline",
-        chroma: vectorStats ? "online" : "offline",
-        documents: documentsCount !== null ? "online" : "offline",
-        vectorStats,
-        documentsCount,
-        checkedAt: new Date().toLocaleTimeString(),
-      });
-    } catch {
-      setHealth((current) => ({
-        ...current,
-        backend: "offline",
-        chroma: "offline",
-        documents: "offline",
-        checkedAt: new Date().toLocaleTimeString(),
-      }));
-    } finally {
-      refreshInFlightRef.current = false;
-      setIsRefreshing(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshStatus();
-    const intervalId = window.setInterval(() => {
-      void refreshStatus();
-    }, 7000);
-
-    return () => {
-      window.clearInterval(intervalId);
-      abortRef.current?.abort();
+    if (location.origin !== "https://127.0.0.1:3030") return;
+    const ctrl = new AbortController();
+    const current = epoch.current;
+    const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("governed-rag.browser-session") : null;
+    identityChannel.current = channel;
+    if (channel) channel.onmessage = () => {
+      ++epoch.current;
+      setSession(null);
+      setRevoking(undefined);
+      setSigningIn(false);
+      setNotice("The browser identity changed in another tab. Reload to check the current session.");
     };
-  }, [refreshStatus]);
-
-  const clearQuery = () => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setQuestion("");
-    setIsQuerying(false);
-    setResult(emptyResult);
-    inputRef.current?.focus();
-  };
-
-  const applyEvent = (event: StreamEvent) => {
-    if (event.type === "status") {
-      setResult((current) => ({
-        ...current,
-        state: "processing",
-        status: formatLabel(event.status),
-        requestId: event.request_id ?? current.requestId,
-      }));
-      return;
-    }
-
-    if (event.type === "chunk") {
-      setResult((current) => ({
-        ...current,
-        state: "processing",
-        status: "Streaming answer",
-        queryId: normalizeQueryId(event) ?? current.queryId,
-        answer: appendChunk(current.answer, event.content),
-      }));
-      return;
-    }
-
-    if (event.type === "complete") {
-      setResult((current) => ({
-        ...current,
-        state: "answer",
-        status: "Answer complete",
-        queryId: normalizeQueryId(event) ?? current.queryId,
-        risk: event.risk,
-        trustScore: event.trust_score,
-        faithfulnessScore: event.faithfulness_score,
-        refusalReason: null,
-        sources: Array.from(new Set((event.sources ?? []).filter(Boolean))),
-        traces: event.retrieval_metadata ?? [],
-        answer: current.answer || "The service returned an answer with no streamed text.",
-      }));
-      return;
-    }
-
-    if (event.type === "refusal") {
-      setResult((current) => ({
-        ...current,
-        state: "refusal",
-        status: "Access denied",
-        risk: event.risk,
-        trustScore: event.trust_score,
-        faithfulnessScore: event.faithfulness_score,
-        refusalReason: event.refusal_reason,
-        traces: event.retrieval_metadata ?? [],
-        sources: [],
-        answer: event.reason,
-      }));
-      return;
-    }
-
-    setResult((current) => ({
-      ...current,
-      state: "error",
-      status: "Query failed",
-      requestId: event.request_id ?? current.requestId,
-      error: event.message,
-      answer: event.message,
-    }));
-  };
-
-  const processSseLine = (line: string) => {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("data:")) return;
-
-    try {
-      applyEvent(JSON.parse(trimmed.replace(/^data:\s*/, "")) as StreamEvent);
-    } catch {
-      setResult((current) => ({
-        ...current,
-        state: "error",
-        status: "Stream parse failed",
-        error: "The response stream contained an unreadable event.",
-      }));
-    }
-  };
-
-  const submitQuery = async () => {
-    const trimmedQuestion = question.trim();
-    if (!trimmedQuestion || isQuerying) return;
-
-    if (!apiBaseUrl) {
-      setResult({
-        ...emptyResult,
-        state: "error",
-        question: trimmedQuestion,
-        status: "Missing API URL",
-        error: "NEXT_PUBLIC_API_URL is not configured.",
-        answer: "NEXT_PUBLIC_API_URL is not configured.",
-      });
-      return;
-    }
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setIsQuerying(true);
-    setResult({
-      ...emptyResult,
-      state: "processing",
-      question: trimmedQuestion,
-      status: "Submitting governed query",
-    });
-
-    try {
-      const response = await fetch(`${apiBaseUrl}/query`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "text/event-stream",
-        },
-        body: JSON.stringify({
-          question: trimmedQuestion,
-          user_role: role,
-        }),
-        signal: controller.signal,
-      });
-
-      if (!response.ok || !response.body) {
-        throw new Error(`Backend returned ${response.status}`);
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) {
-          buffer += decoder.decode();
-          break;
+    setCheckingIdentity(true);
+    async function restore() {
+      try {
+        const mode = await fetch("/api/identity-mode", {signal: ctrl.signal, cache: "no-store"})
+          .then(readJson<{ enabled: boolean }>);
+        if (ctrl.signal.aborted || !mode.enabled) return;
+        setEntra(true);
+        const signInOutcome = new URLSearchParams(location.search).get("signin");
+        if (signInOutcome === "failed" || signInOutcome === "complete") {
+          history.replaceState(history.state, "", "/");
         }
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-        lines.forEach(processSseLine);
+        if (signInOutcome === "failed") {
+          setNotice("Microsoft sign-in could not be completed. Try again.");
+          return;
+        }
+        const response = await fetch("/api/session", {signal: ctrl.signal, cache: "no-store"});
+        if (!response.ok) return;
+        const identity = await readJson<Identity>(response);
+        if (!ctrl.signal.aborted && current === epoch.current && identity.session_tag) {
+          if (signInOutcome === "complete") channel?.postMessage("changed");
+          setSession({...identity, epoch: ++epoch.current});
+          requestAnimationFrame(() => document.getElementById("main-content")?.focus());
+        }
+      } catch {
+        if (!ctrl.signal.aborted) setNotice("Could not check the browser session. Reload and try again.");
+      } finally {
+        if (!ctrl.signal.aborted) setCheckingIdentity(false);
       }
-
-      if (buffer.trim()) buffer.split("\n").forEach(processSseLine);
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        const message = error instanceof Error ? error.message : "The query could not be completed.";
-        setResult((current) => ({
-          ...current,
-          state: "error",
-          status: "Query failed",
-          error: message,
-          answer: message,
-        }));
-      }
-    } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setIsQuerying(false);
-      void refreshStatus();
     }
-  };
+    void restore();
+    return () => {
+      ctrl.abort();
+      channel?.close();
+      identityChannel.current = null;
+    };
+  }, []);
 
-  return (
-    <main className={cn(isDark ? "dark" : "", "min-h-screen")}>
-      <div className="min-h-screen bg-[#f5f7fb] text-slate-950 transition-colors duration-300 dark:bg-[#080b12] dark:text-white">
-        <div className="fixed inset-0 -z-10 bg-[radial-gradient(circle_at_top_left,rgba(6,182,212,.18),transparent_34%),linear-gradient(135deg,rgba(15,23,42,.02),rgba(15,23,42,.08))] dark:bg-[radial-gradient(circle_at_top_left,rgba(6,182,212,.18),transparent_34%),radial-gradient(circle_at_bottom_right,rgba(16,185,129,.12),transparent_32%),linear-gradient(135deg,#080b12,#0d111a_55%,#090d14)]" />
+  const endSession = useCallback((expected: number, message: string) => {
+    if (expected !== epoch.current) return;
+    ++epoch.current;
+    setSession(null);
+    setNotice(message);
+    requestAnimationFrame(() => (entraButton.current ?? tokenInput.current)?.focus());
+  }, []);
 
-        <header className="sticky top-0 z-30 border-b border-slate-200/70 bg-white/80 backdrop-blur-2xl dark:border-white/10 dark:bg-[#080b12]/80">
-          <div className="mx-auto flex max-w-[1800px] flex-col gap-4 px-4 py-4 lg:flex-row lg:items-center lg:justify-between lg:px-6">
-            <div className="flex min-w-0 items-center gap-3">
-              <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl border border-cyan-500/25 bg-cyan-500/10 text-cyan-700 shadow-sm dark:text-cyan-200">
-                <ShieldCheck className="h-5 w-5" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs uppercase tracking-[0.24em] text-slate-500 dark:text-slate-400">
-                  Governed Cloud Hosted RAG
-                </p>
-                <h1 className="truncate text-lg font-semibold tracking-tight sm:text-xl">
-                  Enterprise Knowledge Command Center
-                </h1>
-              </div>
-            </div>
+  async function revokeBrowserSession(tag: string, expected: number) {
+    setRevoking(tag);
+    setSigningIn(true);
+    try {
+      const response = await fetch("/auth/entra/signout", {
+        method: "POST", headers: {...csrfHeaders, "X-Governed-Session": tag}, cache: "no-store", keepalive: true,
+      });
+      if (!response.ok && response.status !== 401) throw new Error();
+      if (response.ok) identityChannel.current?.postMessage("changed");
+      if (epoch.current === expected) {
+        setRevoking(undefined);
+        setNotice("Signed out. The server session is inactive.");
+      }
+    } catch {
+      if (epoch.current === expected) setNotice("Server sign-out could not be confirmed. Retry sign-out.");
+    } finally {
+      if (epoch.current === expected) setSigningIn(false);
+    }
+  }
 
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusPill state={health.backend} label="Azure backend" />
-              <StatusPill state={health.chroma} label="Chroma data" />
-              <select
-                value={role}
-                onChange={(event) => setRole(event.target.value as Role)}
-                className="role-select h-9 rounded-full border border-slate-200 bg-white px-3 text-sm font-medium text-slate-800 outline-none transition hover:border-slate-300 focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/30 dark:border-white/10 dark:bg-[#101620] dark:text-slate-100 dark:hover:border-cyan-400/45"
-                aria-label="Select user role"
-              >
-                {roleOptions.map(([key, value]) => (
-                  <option key={key} value={key} className="bg-white text-slate-900 dark:bg-[#101620] dark:text-slate-100">
-                    {value.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={toggleTheme}
-                className="grid h-9 w-9 place-items-center rounded-full border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:-translate-y-0.5 hover:border-cyan-300 hover:text-cyan-700 focus:outline-none focus:ring-2 focus:ring-cyan-400/40 dark:border-white/10 dark:bg-white/5 dark:text-slate-200 dark:hover:bg-white/10"
-                aria-label={`Switch to ${isDark ? "light" : "dark"} theme`}
-                title={`Switch to ${isDark ? "light" : "dark"} theme`}
-              >
-                {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-              </button>
-            </div>
-          </div>
-        </header>
+  function revokeSession(value: Session) {
+    endSession(value.epoch, value.can_revoke ? "Signed out locally. Confirming session revocation…" : "Signed out of this browser.");
+    if (!value.can_revoke) return;
+    const ended = epoch.current;
+    if (value.session_tag) {
+      void revokeBrowserSession(value.session_tag, ended);
+      return;
+    }
+    fetch("/api/session-revoke", {method: "POST", headers: {Authorization: "Bearer " + value.token}, keepalive: true})
+      .then(response => response.ok || response.status === 401)
+      .catch(() => false)
+      .then(ok => {
+        if (ended === epoch.current) setNotice(ok ? "Signed out. The server session is inactive." :
+          "Signed out locally. Server revocation could not be confirmed.");
+      });
+  }
 
-        <section className="mx-auto max-w-[1800px] px-4 pt-4 lg:px-6">
-          <div
-            className={cn(
-              "flex flex-col gap-4 rounded-2xl border p-4 shadow-sm backdrop-blur-xl md:flex-row md:items-center md:justify-between",
-              systemState.tone === "ready" &&
-                "border-emerald-500/25 bg-emerald-500/10 text-emerald-950 dark:text-emerald-50",
-              systemState.tone === "checking" &&
-                "border-cyan-500/25 bg-cyan-500/10 text-cyan-950 dark:text-cyan-50",
-              systemState.tone === "degraded" &&
-                "border-amber-500/25 bg-amber-500/10 text-amber-950 dark:text-amber-50",
-              systemState.tone === "offline" &&
-                "border-rose-500/25 bg-rose-500/10 text-rose-950 dark:text-rose-50",
-            )}
-          >
-            <div className="flex min-w-0 items-start gap-3">
-              <div className="mt-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-current/20 bg-white/45 dark:bg-black/10">
-                {systemState.tone === "ready" ? (
-                  <CheckCircle2 className="h-5 w-5 text-emerald-600 dark:text-emerald-300" />
-                ) : systemState.tone === "checking" ? (
-                  <Loader2 className="h-5 w-5 animate-spin text-cyan-600 dark:text-cyan-300" />
-                ) : (
-                  <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-300" />
-                )}
-              </div>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold">{systemState.headline}</p>
-                <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-slate-300">
-                  {systemState.detail}
-                </p>
-              </div>
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-center sm:min-w-[360px]">
-              <div className="rounded-xl border border-current/10 bg-white/45 px-3 py-2 dark:bg-black/10">
-                <p className="text-xs text-slate-500 dark:text-slate-400">Backend</p>
-                <p className="mt-1 text-sm font-semibold capitalize">{health.backend}</p>
-              </div>
-              <div className="rounded-xl border border-current/10 bg-white/45 px-3 py-2 dark:bg-black/10">
-                <p className="text-xs text-slate-500 dark:text-slate-400">Vector DB</p>
-                <p className="mt-1 text-sm font-semibold capitalize">{health.chroma}</p>
-              </div>
-              <div className="rounded-xl border border-current/10 bg-white/45 px-3 py-2 dark:bg-black/10">
-                <p className="text-xs text-slate-500 dark:text-slate-400">Chunks</p>
-                <p className="mt-1 text-sm font-semibold">
-                  {health.vectorStats?.total_chunks?.toLocaleString() ?? "--"}
-                </p>
-              </div>
-            </div>
-          </div>
-        </section>
+  async function signInWithMicrosoft() {
+    if (signingIn || revoking) return;
+    setSigningIn(true);
+    setNotice("");
+    try {
+      const reply = await fetch("/auth/entra/start", {method: "POST", headers: csrfHeaders, cache: "no-store"})
+        .then(readJson<{ authorize_url: string }>);
+      const url = new URL(reply.authorize_url);
+      if (url.origin !== "https://login.microsoftonline.com" || url.username || url.password
+          || !/^\/[0-9a-f-]{36}\/oauth2\/v2\.0\/authorize$/.test(url.pathname)) throw new Error();
+      window.location.assign(url.href);
+    } catch {
+      setNotice("Microsoft sign-in is temporarily unavailable. Try again.");
+      setSigningIn(false);
+    }
+  }
 
-        <div className="mx-auto grid max-w-[1800px] gap-4 px-4 py-4 lg:grid-cols-[300px_minmax(0,1fr)_360px] lg:px-6">
-          <aside className="space-y-4">
-            <section className="rounded-2xl border border-slate-200/70 bg-white/80 p-5 shadow-xl shadow-slate-200/50 backdrop-blur-xl dark:border-white/10 dark:bg-white/[0.055] dark:shadow-black/20">
-              <div className="mb-4 flex items-center justify-between">
-                <div>
-                  <p className="text-xs uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">Governance</p>
-                  <h2 className="mt-1 text-xl font-semibold tracking-tight">{selectedRole.label} Role</h2>
-                </div>
-                <Gavel className="h-5 w-5 text-cyan-600 dark:text-cyan-300" />
-              </div>
-              <select
-                value={role}
-                onChange={(event) => setRole(event.target.value as Role)}
-                className="role-select h-12 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-medium text-slate-900 outline-none transition focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/30 dark:border-white/10 dark:bg-[#101620] dark:text-slate-100"
-              >
-                {roleOptions.map(([key, value]) => (
-                  <option key={key} value={key} className="bg-white text-slate-900 dark:bg-[#101620] dark:text-slate-100">
-                    {value.label}
-                  </option>
-                ))}
-              </select>
-              <p className="mt-4 text-sm leading-6 text-slate-600 dark:text-slate-300">{selectedRole.summary}</p>
-              <div className="mt-5 rounded-2xl border border-cyan-500/20 bg-cyan-500/10 p-4">
-                <p className="text-xs uppercase tracking-[0.18em] text-cyan-700 dark:text-cyan-200">Clearance</p>
-                <p className="mt-2 font-semibold text-slate-950 dark:text-white">{selectedRole.clearance}</p>
-              </div>
-            </section>
+  async function signIn(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const token = tokenInput.current?.value.trim() ?? "";
+    if (!token || signingIn) return;
+    const current = ++epoch.current;
+    setSigningIn(true);
+    setNotice("");
+    try {
+      const response = await fetch("/api/session", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
+      if (!response.ok) {
+        setNotice(response.status === 401 ? "The access token is invalid or expired." : "The local API is unavailable.");
+        return;
+      }
+      const identity = await readJson<Identity>(response);
+      if (tokenInput.current) tokenInput.current.value = "";
+      setSession({...identity, token, epoch: current});
+      requestAnimationFrame(() => document.getElementById("main-content")?.focus());
+    } catch { setNotice("Could not reach the local API. Try again."); }
+    finally { setSigningIn(false); }
+  }
 
-            <section className="rounded-2xl border border-slate-200/70 bg-white/80 p-5 shadow-xl shadow-slate-200/50 backdrop-blur-xl dark:border-white/10 dark:bg-white/[0.055] dark:shadow-black/20">
-              <div className="mb-4 flex items-center gap-2">
-                <LockKeyhole className="h-4 w-4 text-emerald-600 dark:text-emerald-300" />
-                <h3 className="font-semibold">Access Policy</h3>
-              </div>
-              <div className="space-y-3">
-                {selectedRole.canAccess.map((item) => (
-                  <div key={item} className="flex items-start gap-3 text-sm text-slate-600 dark:text-slate-300">
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
-                    <span>{item}</span>
-                  </div>
-                ))}
-                {selectedRole.likelyRefuses.map((item) => (
-                  <div key={item} className="flex items-start gap-3 text-sm text-slate-600 dark:text-slate-300">
-                    <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
-                    <span>{item}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
+  function changeTheme(value: Theme) {
+    setTheme(value);
+    try { localStorage.setItem("governed-rag.theme", value); } catch {}
+  }
 
-            <section className="rounded-2xl border border-slate-200/70 bg-white/80 p-5 shadow-xl shadow-slate-200/50 backdrop-blur-xl dark:border-white/10 dark:bg-white/[0.055] dark:shadow-black/20">
-              <div className="mb-4 flex items-center gap-2">
-                <CircleGauge className="h-4 w-4 text-cyan-600 dark:text-cyan-300" />
-                <h3 className="font-semibold">Trust Summary</h3>
-              </div>
-              <div className="space-y-3">
-                <ScoreRing label="Trust" value={result.trustScore} />
-                <ScoreRing label="Faithfulness" value={result.faithfulnessScore} tone="emerald" />
-              </div>
-              <div className="mt-4 rounded-2xl border border-slate-200/70 bg-slate-50 p-4 dark:border-white/10 dark:bg-white/[0.04]">
-                <p className="text-xs uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">Current risk</p>
-                <p className="mt-2 text-lg font-semibold">{formatRisk(result.risk)}</p>
-              </div>
-            </section>
-          </aside>
-
-          <section className="min-w-0 space-y-4">
-            <section className="overflow-hidden rounded-2xl border border-slate-200/70 bg-white/85 shadow-xl shadow-slate-200/60 backdrop-blur-xl dark:border-white/10 dark:bg-white/[0.06] dark:shadow-black/20">
-              <div className="border-b border-slate-200/70 p-5 dark:border-white/10">
-                <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
-                  <div>
-                    <div className="inline-flex items-center gap-2 rounded-full border border-cyan-500/20 bg-cyan-500/10 px-3 py-1 text-xs font-medium text-cyan-700 dark:text-cyan-200">
-                      <Sparkles className="h-3.5 w-3.5" />
-                      {result.status}
-                    </div>
-                    <h2 className="mt-4 text-2xl font-semibold tracking-tight sm:text-3xl">Ask the governed knowledge layer</h2>
-                    <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600 dark:text-slate-300">
-                      The active role is <span className="font-semibold text-slate-900 dark:text-white">{selectedRole.label}</span>. The answer, refusal, risk, and evidence stream into one review surface.
-                    </p>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2 text-center">
-                    <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-white/10 dark:bg-white/5">
-                      <p className="text-xs text-slate-500 dark:text-slate-400">Mode</p>
-                      <p className="text-sm font-semibold">Live stream</p>
-                    </div>
-                    <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-white/10 dark:bg-white/5">
-                      <p className="text-xs text-slate-500 dark:text-slate-400">Role</p>
-                      <p className="text-sm font-semibold">{selectedRole.label}</p>
-                    </div>
-                    <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-white/10 dark:bg-white/5">
-                      <p className="text-xs text-slate-500 dark:text-slate-400">State</p>
-                      <p className="text-sm font-semibold">{lastQueryStatus}</p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-3 transition focus-within:border-cyan-400 dark:border-white/10 dark:bg-[#0d1118]">
-                  <textarea
-                    ref={inputRef}
-                    value={question}
-                    onChange={(event) => setQuestion(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && !event.shiftKey) {
-                        event.preventDefault();
-                        void submitQuery();
-                      }
-                    }}
-                    disabled={isQuerying}
-                    rows={4}
-                    placeholder="Ask a question about the governed enterprise corpus..."
-                    className="min-h-28 w-full resize-none bg-transparent px-2 py-2 text-base leading-7 text-slate-950 outline-none placeholder:text-slate-400 disabled:cursor-not-allowed disabled:text-slate-400 dark:text-white dark:placeholder:text-slate-500"
-                  />
-                  <div className="flex flex-col gap-3 border-t border-slate-200 pt-3 dark:border-white/10 sm:flex-row sm:items-center sm:justify-between">
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Live governed response using the active role and Azure-hosted knowledge backend.
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={clearQuery}
-                        className="inline-flex h-11 items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 shadow-sm transition hover:-translate-y-0.5 hover:border-slate-300 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-cyan-400/35 dark:border-white/10 dark:bg-white/5 dark:text-slate-200 dark:hover:bg-white/10"
-                      >
-                        <X className="h-4 w-4" />
-                        {isQuerying ? "Stop" : "Clear"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void submitQuery()}
-                        disabled={!question.trim() || isQuerying}
-                        className="inline-flex h-11 items-center gap-2 rounded-2xl border border-cyan-500/30 bg-cyan-500 px-5 text-sm font-semibold text-white shadow-lg shadow-cyan-500/20 transition hover:-translate-y-0.5 hover:bg-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/45 disabled:translate-y-0 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-200 disabled:text-slate-400 disabled:shadow-none dark:disabled:border-white/10 dark:disabled:bg-white/5"
-                      >
-                        {isQuerying ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                        Submit
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="min-h-[420px] p-5">
-                <AnimatePresence mode="wait">
-                  {result.state === "idle" ? (
-                    <motion.div
-                      key="idle"
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -10 }}
-                      className="grid min-h-[360px] place-items-center rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 text-center dark:border-white/10 dark:bg-white/[0.03]"
-                    >
-                      <div className="max-w-md px-6">
-                        <div className="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-2xl border border-cyan-500/20 bg-cyan-500/10 text-cyan-700 dark:text-cyan-200">
-                          <PanelRight className="h-6 w-6" />
-                        </div>
-                        <h3 className="text-xl font-semibold tracking-tight">One governed query flow</h3>
-                        <p className="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
-                          Answers, refusals, evidence, and risk statistics appear here after the backend evaluates the request.
-                        </p>
-                      </div>
-                    </motion.div>
-                  ) : (
-                    <motion.div
-                      key="response"
-                      initial={{ opacity: 0, y: 12 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -12 }}
-                      className="space-y-4"
-                    >
-                      <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-white/10 dark:bg-[#0d1118]">
-                        <p className="text-xs uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">Question</p>
-                        <p className="mt-2 text-base leading-7 text-slate-800 dark:text-slate-100">{result.question}</p>
-                      </div>
-
-                      <div
-                        className={cn(
-                          "rounded-2xl border p-5",
-                          result.state === "answer" &&
-                            "border-emerald-500/25 bg-emerald-500/10",
-                          result.state === "refusal" &&
-                            "border-rose-500/25 bg-rose-500/10",
-                          result.state === "error" &&
-                            "border-amber-500/25 bg-amber-500/10",
-                          result.state === "processing" &&
-                            "border-cyan-500/25 bg-cyan-500/10",
-                        )}
-                      >
-                        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                          <div className="flex items-center gap-3">
-                            <div className="grid h-11 w-11 place-items-center rounded-2xl border border-current/20 bg-white/40 dark:bg-black/10">
-                              {result.state === "answer" ? (
-                                <CheckCircle2 className="h-5 w-5 text-emerald-600 dark:text-emerald-300" />
-                              ) : result.state === "refusal" ? (
-                                <LockKeyhole className="h-5 w-5 text-rose-600 dark:text-rose-300" />
-                              ) : result.state === "error" ? (
-                                <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-300" />
-                              ) : (
-                                <Loader2 className="h-5 w-5 animate-spin text-cyan-600 dark:text-cyan-300" />
-                              )}
-                            </div>
-                            <div>
-                              <p className="text-xs uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">
-                                {result.state === "answer"
-                                  ? "Answer"
-                                  : result.state === "refusal"
-                                    ? "Access denied / cannot verify"
-                                    : result.state === "error"
-                                      ? "Error"
-                                      : "Processing"}
-                              </p>
-                              <h3 className="mt-1 text-lg font-semibold">{result.status}</h3>
-                            </div>
-                          </div>
-                          <div className="rounded-full border border-slate-200/70 bg-white/60 px-3 py-1 text-xs font-medium text-slate-600 dark:border-white/10 dark:bg-white/10 dark:text-slate-300">
-                            Risk: {formatRisk(result.risk)}
-                          </div>
-                        </div>
-
-                        <div className="prose prose-slate max-w-none whitespace-pre-wrap text-[15px] leading-8 text-slate-800 dark:prose-invert dark:text-slate-100">
-                          {result.answer || "Waiting for streamed response chunks..."}
-                        </div>
-
-                        {result.state === "refusal" ? (
-                          <div className="mt-5 rounded-2xl border border-rose-500/20 bg-white/55 p-4 dark:bg-black/10">
-                            <p className="text-xs uppercase tracking-[0.2em] text-rose-700 dark:text-rose-200">Refusal reason</p>
-                            <p className="mt-2 font-medium">{formatLabel(result.refusalReason) || "Policy refusal"}</p>
-                          </div>
-                        ) : null}
-                      </div>
-
-                      <div className="grid gap-3 md:grid-cols-3">
-                        <ScoreRing label="Trust score" value={result.trustScore} />
-                        <ScoreRing label="Faithfulness" value={result.faithfulnessScore} tone="emerald" />
-                        <div className="rounded-2xl border border-slate-200/70 bg-white/70 p-4 shadow-sm dark:border-white/10 dark:bg-white/[0.04]">
-                          <p className="text-xs uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">Decision</p>
-                          <p className="mt-3 text-lg font-semibold">{lastQueryStatus}</p>
-                          <p className="mt-1 truncate text-sm text-slate-500 dark:text-slate-400">
-                            {result.queryId ? `Query ${result.queryId.slice(0, 8)}` : "Awaiting query id"}
-                          </p>
-                        </div>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            </section>
-
-            <section className="grid gap-4 md:grid-cols-4">
-              <MetricCard
-                icon={Database}
-                label="Azure health"
-                value={health.backend === "online" ? "Online" : health.backend === "checking" ? "Checking" : "Offline"}
-                detail={apiBaseUrl ? "Configured via env" : "Missing NEXT_PUBLIC_API_URL"}
-              />
-              <MetricCard
-                icon={FileSearch}
-                label="Vector DB"
-                value={health.chroma === "online" ? "Ready" : health.chroma === "checking" ? "Checking" : "Offline"}
-                detail={health.vectorStats?.backend ?? "Chroma status"}
-              />
-              <MetricCard
-                icon={BarChart3}
-                label="Total chunks"
-                value={health.vectorStats?.total_chunks?.toLocaleString() ?? "--"}
-                detail={health.vectorStats?.collection_name ?? "Collection pending"}
-              />
-              <MetricCard
-                icon={ShieldCheck}
-                label="Data presence"
-                value={health.documentsCount !== null ? `${health.documentsCount} docs` : "--"}
-                detail={`Last query: ${lastQueryStatus}`}
-              />
-            </section>
+  return <div className="site" data-theme={theme}>
+    <a className="skip-link" href="#main-content">Skip to content</a>
+    {session ? <Workspace key={session.epoch} session={session} health={health} theme={theme} changeTheme={changeTheme}
+      endSession={endSession} revokeSession={revokeSession}/> : <>
+      <Masthead health={health} theme={theme} changeTheme={changeTheme}/>
+      <main className="signin-layout frame" id="main-content" tabIndex={-1}>
+        <div className="signin-column">
+          <header className="signin-intro">
+            <h1>Follow the <em>evidence.</em></h1>
+            <p>Ask across the records your role can access. Read the sources behind an answer and see why the system releases or withholds it.</p>
+          </header>
+          <section className="sign-in" aria-labelledby="signin-heading">
+          <h2 id="signin-heading">Sign in</h2>
+          {checkingIdentity ? <p role="status">Checking your session…</p> : entra ?
+            <div className="form-stack">
+              <p className="muted">Use your assigned Microsoft work or school account.</p>
+              {revoking ? <button type="button" className="secondary" disabled={signingIn}
+                onClick={() => void revokeBrowserSession(revoking, epoch.current)}>Retry sign out</button> :
+                <button ref={entraButton} type="button" className="primary" disabled={signingIn} onClick={signInWithMicrosoft}>
+                  {signingIn ? "Opening Microsoft…" : "Sign in with Microsoft"}<ArrowRight size={16}/>
+                </button>}
+            </div> : <>
+          <p className="muted">Use the local access token issued for your role.</p>
+          <form onSubmit={signIn} className="form-stack">
+            <label htmlFor="access-token">Access token</label>
+            <input ref={tokenInput} id="access-token" type="password" autoComplete="off" spellCheck={false} maxLength={43} required/>
+            <button className="primary" disabled={signingIn}>{signingIn ? "Checking token…" : "Sign in"}<ArrowRight size={16}/></button>
+          </form></>}
+          {notice && <p className="notice" role="status">{notice}</p>}
           </section>
-
-          <aside className="space-y-4">
-            <section className="rounded-2xl border border-slate-200/70 bg-white/80 p-5 shadow-xl shadow-slate-200/50 backdrop-blur-xl dark:border-white/10 dark:bg-white/[0.055] dark:shadow-black/20">
-              <div className="mb-4 flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-xs uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">Sources</p>
-                  <h2 className="mt-1 text-xl font-semibold tracking-tight">Evidence Used</h2>
-                </div>
-              </div>
-
-              <div className="mb-4 grid grid-cols-2 gap-2">
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Sources</p>
-                  <p className="mt-1 text-xl font-semibold">{evidence.length}</p>
-                </div>
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Documents</p>
-                  <p className="mt-1 text-xl font-semibold">{health.documentsCount ?? "--"}</p>
-                </div>
-              </div>
-
-              <div className="max-h-[560px] space-y-3 overflow-y-auto pr-1 pretty-scrollbar">
-                {evidence.length ? (
-                  evidence.map((trace, index) => {
-                    const fallback = result.sources[index] ?? "";
-                    return (
-                      <motion.div
-                        key={`${trace.chunk_id ?? fallback}-${index}`}
-                        initial={{ opacity: 0, y: 8 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ delay: index * 0.03 }}
-                        className="rounded-2xl border border-slate-200/70 bg-slate-50 p-4 dark:border-white/10 dark:bg-white/[0.04]"
-                      >
-                        <div className="flex items-start gap-3">
-                          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-cyan-500/20 bg-cyan-500/10 text-cyan-700 dark:text-cyan-200">
-                            <FileSearch className="h-4 w-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-xs uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">Evidence {index + 1}</p>
-                            <h3 className="mt-1 break-words text-sm font-semibold leading-6">
-                              {sourceName(trace, fallback, index)}
-                            </h3>
-                            <div className="mt-3 flex flex-wrap gap-2">
-                              <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
-                                Page {trace.page_number ?? "N/A"}
-                              </span>
-                              <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
-                                {formatLabel(trace.clause_type)}
-                              </span>
-                              <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
-                                Match {formatPercent(trace.similarity_score)}
-                              </span>
-                            </div>
-                            {trace.authority ? (
-                              <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">Authority: {trace.authority}</p>
-                            ) : null}
-                          </div>
-                        </div>
-                      </motion.div>
-                    );
-                  })
-                ) : (
-                  <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center dark:border-white/10 dark:bg-white/[0.03]">
-                    <FileSearch className="mx-auto h-6 w-6 text-slate-400" />
-                    <p className="mt-3 text-sm font-medium">
-                      {result.state === "idle" ? "Evidence will appear with the governed response." : "No releasable evidence returned for this decision."}
-                    </p>
-                    <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Source details stay attached to the query result when the backend releases them.</p>
-                  </div>
-                )}
-              </div>
-            </section>
-
-            <section className="rounded-2xl border border-slate-200/70 bg-white/80 p-5 shadow-xl shadow-slate-200/50 backdrop-blur-xl dark:border-white/10 dark:bg-white/[0.055] dark:shadow-black/20">
-              <div className="mb-4 flex items-center justify-between">
-                <div>
-                  <p className="text-xs uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">System</p>
-                  <h2 className="mt-1 text-lg font-semibold">Backend Status</h2>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void refreshStatus()}
-                  disabled={isRefreshing}
-                  className="inline-flex h-9 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-600 shadow-sm transition hover:-translate-y-0.5 hover:border-cyan-300 hover:text-cyan-700 focus:outline-none focus:ring-2 focus:ring-cyan-400/35 disabled:translate-y-0 disabled:cursor-wait disabled:opacity-60 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 dark:hover:bg-white/10"
-                  aria-label="Refresh backend status"
-                  title="Refresh backend status"
-                >
-                  <RefreshCw className={cn("h-4 w-4", isRefreshing && "animate-spin")} />
-                  Refresh
-                </button>
-              </div>
-              <div className="space-y-3 text-sm">
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-slate-500 dark:text-slate-400">Health</span>
-                  <StatusPill state={health.backend} label={health.backend} />
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-slate-500 dark:text-slate-400">Vector DB</span>
-                  <StatusPill state={health.chroma} label={health.chroma} />
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-slate-500 dark:text-slate-400">Data files</span>
-                  <StatusPill state={health.documents} label={health.documents} />
-                </div>
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
-                  <p className="text-xs uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">Storage target</p>
-                  <p className="mt-2 break-all text-xs leading-5 text-slate-600 dark:text-slate-300">
-                    {health.vectorStats?.storage_target ?? "Waiting for vector stats"}
-                  </p>
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Last checked: {health.checkedAt ?? "pending"}
-                </p>
-              </div>
-            </section>
-          </aside>
         </div>
-      </div>
-    </main>
-  );
+        <div className="signin-plate" aria-hidden="true">
+          <Image src={archivalPlates} alt="" fill priority sizes="(max-width: 700px) 100vw, 45vw" unoptimized/>
+          <div className="plate-register"><ProvenanceMark className="plate-mark"/></div>
+        </div>
+        <footer className="project-credit"><span>Alder Circuit · Fictional dataset</span><span>{academicTitle}</span></footer>
+      </main>
+    </>}
+  </div>;
 }
