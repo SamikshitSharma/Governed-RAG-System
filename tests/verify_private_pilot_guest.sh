@@ -40,7 +40,9 @@ from contextlib import closing
 from pathlib import Path
 
 from enterprise.catalog import Catalog, Source, hash_bytes
-from secure_release.state import CATALOG, CORPUS, LEDGER, MARKER, RESEARCH, ledger_fingerprint, reset_sessions, sha256
+from secure_release.state import (
+    CATALOG, CORPUS, LEDGER, MARKER, PUBLISHED, RESEARCH, ledger_fingerprint, reset_sessions, sha256,
+)
 
 seed = Path("pilot-seed")
 catalog = Catalog(seed / CATALOG)
@@ -51,7 +53,7 @@ source = Source("fixture.txt", "Synthetic pilot fixture", "public", "fixture", "
 catalog.mutate(actor, "create", "contract-fixture", source=source)
 with closing(catalog.connect()) as db, db:
     db.execute("UPDATE catalog_state SET corpus=?", (CORPUS,))
-reset_sessions(seed / CATALOG)
+reset_sessions(seed / CATALOG, "seed", PUBLISHED[CORPUS])  # Stands in for a verified seed.
 with closing(sqlite3.connect(seed / LEDGER)) as db, db:
     db.execute("CREATE TABLE calls (id INTEGER PRIMARY KEY, fixture TEXT)")
     db.execute("INSERT INTO calls VALUES (1, 'synthetic accounting watermark')")

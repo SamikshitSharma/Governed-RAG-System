@@ -1,11 +1,11 @@
 export const academicTitle = "A Governance-Aware Retrieval-Augmented Generation Framework for Secure and Trustworthy Enterprise Knowledge Management.";
 
+/** Three plates and the beam that passes them. */
 export default function ProvenanceMark({ className }: { className?: string }) {
   return <svg className={className} viewBox="0 0 48 48" fill="none" aria-hidden="true" focusable="false">
-    <g stroke="currentColor" strokeWidth="2" strokeLinecap="square">
-      <path d="M14 6H6v36h8M34 6h8v36h-8"/>
-      <path d="M15 15h18M15 23h18M15 31h11"/>
+    <g stroke="currentColor" strokeWidth="2.4" strokeLinejoin="round">
+      <path d="M8 13l8-6v28l-8 6z"/><path d="M20 13l8-6v28l-8 6z"/><path d="M32 13l8-6v28l-8 6z"/>
     </g>
-    <circle cx="33" cy="31" r="2.4" fill="currentColor"/>
+    <path className="mark-beam" d="M1 24h46" strokeWidth="3" strokeLinecap="round"/>
   </svg>;
 }

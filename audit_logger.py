@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
@@ -28,9 +29,14 @@ def decision_record(response: RAGResponse) -> dict:
 
 
 class AuditLogger:
+    """The workstation trace of the earlier local profiles, synced to disk before run_query returns a decision.
+
+    The operational profile records decisions in its catalog instead (enterprise.catalog.Catalog.record_decision).
+    """
+
     def __init__(self, log_dir: Path | str = LOGS_DIR) -> None:
         if RELEASE_MODE:
-            return
+            raise RuntimeError("A release records decisions only in its operational catalog.")
         directory = Path(log_dir)
         directory.mkdir(parents=True, exist_ok=True)
         self.log_file = directory / "decision-trace.jsonl"
@@ -39,8 +45,7 @@ class AuditLogger:
         payload = decision_record(response)
         serialized = json.dumps(payload, ensure_ascii=False)
         with _write_lock:
-            if RELEASE_MODE:
-                print(serialized, flush=True)
-            else:
-                with self.log_file.open("a", encoding="utf-8") as handle:
-                    handle.write(serialized + "\n")
+            with self.log_file.open("a", encoding="utf-8") as handle:
+                handle.write(serialized + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())

@@ -1,5 +1,5 @@
-FROM docker.io/library/nginx:stable-alpine@sha256:0616b208d25086f7a903e993626c56193787307fec4423bf7d3ce77194d2b1c5
-RUN apk add --no-cache busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32 \
+FROM docker.io/library/nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+RUN apk add --no-cache busybox=1.37.0-r35 busybox-binsh=1.37.0-r35 ssl_client=1.37.0-r35 \
       libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 zlib=1.4-r0 \
       libexpat=2.11.0-r0 libxml2=2.13.9-r5
 COPY nginx.conf /etc/nginx/nginx.conf

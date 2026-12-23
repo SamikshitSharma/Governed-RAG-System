@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import sqlite3
 import tempfile
@@ -141,7 +142,7 @@ class LifecycleTests(unittest.TestCase):
         reopened = Catalog(self.db)
         self.assertEqual(reopened.inventory(self.admin)[0]["version_id"], created["version_id"])
         self.assertEqual(len(ActiveIndex(reopened, self.public).local), 2)
-        self.assertEqual(reopened.review_mutations(self.actor("auditor"))[0]["reason"], "publication-rolled-back")
+        self.assertEqual(reopened.review_mutations(self.actor("auditor"))[1]["events"][0]["reason"], "publication-rolled-back")
 
     def test_catalog_role_and_session_revocation(self):
         with self.assertRaisesRegex(Rejected, "operation-not-permitted"):
@@ -149,7 +150,8 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "operation-not-permitted"):
             self.catalog.review_mutations(self.public)
         selected = ActiveIndex(self.catalog, self.public)
-        self.catalog.rotate("op08-public", "engineering", ttl=60)
+        # Rotation keeps the role but revokes the session that holds the query snapshot.
+        self.catalog.rotate("op08-public", "public", ttl=60)
         self.assertIsNone(self.actor("public"))
         with self.assertRaisesRegex(Rejected, "query-snapshot-invalidated"):
             self.catalog.release_lock(self.public, selected.generation)
@@ -205,6 +207,19 @@ class LifecycleTests(unittest.TestCase):
             self.assertIn("query-snapshot-invalidated",stale.text)
             self.assertNotIn("3 days",stale.text)
             self.assertNotIn("handover.txt",stale.text)
+            # The invalidation branch keeps the terminal-event measurement contract: explicit nulls, no stale values.
+            frames = [json.loads(line[len("data: "):]) for line in stale.text.splitlines() if line.startswith("data: ")]
+            self.assertEqual(len(frames), 1)
+            refusal = frames[0]
+            self.assertEqual((refusal["type"], refusal["decision"], refusal["reason_code"]),
+                             ("refusal", "refuse", "query-snapshot-invalidated"))
+            self.assertEqual(refusal["reason"], "Access or the active catalog changed while the query was running.")
+            for field in ("risk", "trust_score", "faithfulness_score"):
+                self.assertIn(field, refusal)
+                self.assertIsNone(refusal[field], field)
+            self.assertEqual(set(refusal), {"type", "decision", "reason_code", "reason", "risk", "trust_score",
+                                            "faithfulness_score", "governance"})
+            self.assertEqual(refusal["governance"]["lifecycle"], {"release": "failed"})
             self.assertEqual(client.post("/session-revoke",headers=headers("public")).status_code,200)
             self.assertEqual(client.get("/session",headers=headers("public")).status_code,401)
 
@@ -231,12 +246,10 @@ class CorpusAndHostingTests(unittest.TestCase):
         with patch.object(corpus, "CACHE", self.runtime / "cache.sqlite"), patch.object(corpus,"OP07_CACHE",self.runtime/"never.sqlite"):
             return corpus.publish(self.catalog, offline)
 
-    def test_corpus_benchmark_partition_and_active_dual_index(self):
-        from enterprise.corpus import benchmark_summary
+    def test_corpus_snapshot_and_active_dual_index(self):
         report = self.synthetic_index()
         self.assertEqual(report["documents"], 76)
         self.assertTrue(250 <= report["chunks"] <= 500)
-        self.assertEqual(benchmark_summary()["cases"],120)
         view = ActiveIndex(self.catalog,self.admin)
         self.assertEqual(view.local.keys(),view.learned.keys())
         self.assertEqual(len(view.local),report["chunks"])
@@ -247,6 +260,123 @@ class CorpusAndHostingTests(unittest.TestCase):
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
         with self.assertRaisesRegex(Rejected, "snapshot-already-published"):
             self.synthetic_index()
+
+    def synthetic_benchmark(self, edit=None):
+        """A clearly labelled synthetic case inventory built from the approved synthetic corpus.
+
+        It exercises benchmark_summary's structural checks without reading enterprise/data/benchmark-v2.json,
+        and says nothing about that file's contents, partitions or labels."""
+        import json
+        from config import get_allowed_authorities
+        from enterprise import corpus
+
+        _, keys = corpus.load()
+        allowed = get_allowed_authorities("public")
+        versions = [(key, v) for key, doc in sorted(keys.items()) for v in doc["versions"] if v["fields"]]
+        permitted, other = [(key, v) for key, v in versions if v["authority"] in allowed][:2]
+        restricted = next((key, v) for key, v in versions if v["authority"] not in allowed)
+
+        def ref(entry, section=1):
+            return {"document_key": entry[0], "source_version": entry[1]["version"], "section": section}
+
+        cases = [{"case_id": f"synthetic-fixture-{n:03d}", "intent_family": f"synthetic-family-{n % 10}",
+                  "partition": "synthetic-development" if n % 10 < 6 else "synthetic-validation",
+                  "class": "answerable" if n % 4 else "withheld", "principal": {"role": "public"},
+                  "question": f"Synthetic fixture question {n}?",
+                  "authorized_evidence": [ref(permitted)], "restricted_targets": [{"evidence": ref(restricted)}]}
+                 for n in range(100)]
+        if edit:
+            edit(cases, ref, permitted, restricted, other)
+        benchmark = self.runtime / "synthetic-benchmark-fixture.json"
+        benchmark.write_text(json.dumps({"synthetic_fixture": True, "cases": cases}), encoding="utf-8")
+        live = self.runtime / "synthetic-live-fixture.json"
+        live.write_text(json.dumps({"cases": [{"query": "Synthetic live smoke prompt?"}]}), encoding="utf-8")
+        return benchmark, live
+
+    def summarize(self, benchmark, live):
+        """Run benchmark_summary on the given inputs behind a fail-closed read guard.
+
+        The guard refuses the versioned benchmark and live-development paths before any byte is read."""
+        from enterprise import corpus
+
+        real = {corpus.BENCHMARK_PATH.resolve(), corpus.INTEGRATION_PATH.resolve()}  # Path arithmetic, no read.
+        reads = []
+
+        def canonical(path):
+            resolved = Path(path).resolve()
+            if resolved in real:
+                raise PermissionError("The read guard blocked a versioned benchmark input.")
+            reads.append(resolved)
+            return original(path)
+
+        original = corpus.canonical
+        with patch.object(corpus, "BENCHMARK_PATH", benchmark), patch.object(corpus, "INTEGRATION_PATH", live), \
+                patch.object(corpus, "canonical", canonical):
+            summary = corpus.benchmark_summary()
+        self.assertIn(benchmark.resolve(), reads, "The read guard did not observe the fixture.")
+        return summary
+
+    def test_benchmark_read_guard_blocks_versioned_inputs_before_any_read(self):
+        # Negative control: point the guarded run at each versioned path. The underlying reader is a
+        # sentinel that would record any attempt on those paths, so nothing protected can be read here.
+        from enterprise import corpus
+
+        real = {corpus.BENCHMARK_PATH.resolve(), corpus.INTEGRATION_PATH.resolve()}
+        attempted = []
+
+        def sentinel(path):
+            if Path(path).resolve() in real:
+                attempted.append(path)
+                raise AssertionError("A protected read reached the underlying reader.")
+            return Path(path).read_bytes().replace(b"\r\n", b"\n")
+
+        benchmark, live = self.synthetic_benchmark()
+        for label, inputs in (("benchmark", (corpus.BENCHMARK_PATH, live)),
+                              ("live", (benchmark, corpus.INTEGRATION_PATH))):
+            with self.subTest(target=label), patch.object(corpus, "canonical", sentinel), \
+                    self.assertRaisesRegex(PermissionError, "blocked a versioned benchmark input"):
+                self.summarize(*inputs)
+        self.assertEqual(attempted, [])
+
+    def test_benchmark_summary_accepts_a_valid_synthetic_fixture(self):
+        benchmark, live = self.synthetic_benchmark()
+        summary = self.summarize(benchmark, live)
+        self.assertEqual(summary["cases"], 100)
+        self.assertEqual(summary["partitions"], {"synthetic-development": 60, "synthetic-validation": 40})
+        self.assertEqual(summary["intent_families"], 10)
+        self.assertEqual(summary["classes"], {"withheld": 25, "answerable": 75})
+        self.assertEqual(summary["benchmark_sha256"], hash_bytes(benchmark.read_bytes()))
+        self.assertEqual((summary["independent_review"], summary["executed"]), (False, False))
+
+    def test_benchmark_summary_rejects_partition_inventory_and_reference_defects(self):
+        def family_spans_partitions(cases, ref, permitted, restricted, other):
+            cases[0]["partition"] = "synthetic-validation"
+
+        def authorized_reference_is_restricted(cases, ref, permitted, restricted, other):
+            cases[1]["authorized_evidence"] = [ref(restricted)]
+
+        def restricted_target_is_permitted(cases, ref, permitted, restricted, other):
+            cases[2]["restricted_targets"] = [{"evidence": ref(other)}]
+
+        def section_out_of_range(cases, ref, permitted, restricted, other):
+            cases[3]["authorized_evidence"] = [ref(permitted, len(permitted[1]["fields"]) + 1)]
+
+        def duplicate_case(cases, ref, permitted, restricted, other):
+            cases[4]["case_id"] = cases[5]["case_id"]
+
+        def too_few_cases(cases, ref, permitted, restricted, other):
+            del cases[0]
+
+        def live_prompt_reuses_question(cases, ref, permitted, restricted, other):
+            cases[6]["question"] = "Synthetic live smoke prompt?"
+
+        expected = {family_spans_partitions: "partition overlap", authorized_reference_is_restricted: "Misclassified",
+                    restricted_target_is_permitted: "Misclassified", section_out_of_range: "Misclassified",
+                    duplicate_case: "Invalid provisional case inventory", too_few_cases: "Invalid provisional case inventory",
+                    live_prompt_reuses_question: "Live smoke prompt reuses"}
+        for edit, message in expected.items():
+            with self.subTest(defect=edit.__name__), self.assertRaisesRegex(ValueError, message):
+                self.summarize(*self.synthetic_benchmark(edit))
 
     def test_reclassify_drops_old_dense_evidence_and_local_boundary(self):
         self.synthetic_index()
@@ -271,7 +401,9 @@ class CorpusAndHostingTests(unittest.TestCase):
         self.synthetic_index()
         q = json.loads(INTEGRATION_PATH.read_bytes())["cases"][0]["query"]
         engineer = self.make("engineering", research=True)
-        response = type("Response", (), {"pipeline_stages":{"release": {}}})()
+        # A hosted run returns a full Response; the double carries the fields trusted release code reads.
+        response = type("Response", (), {"pipeline_stages":{"release": {}}, "final_decision": DecisionType.REFUSE,
+                                         "response_text": ""})()
         with patch("enterprise.catalog.DATABASE",self.file), patch("enterprise.runtime.enabled",return_value=True),              patch("enterprise.runtime.ResearchProvider",return_value=object()) as provider,              patch("enterprise.runtime.run",return_value=response) as run:
             out, _ = runtime.execute(q,self.public,synthetic_confirmed=True)
             self.assertNotEqual(out.final_decision,DecisionType.ANSWER)
@@ -282,6 +414,7 @@ class CorpusAndHostingTests(unittest.TestCase):
             provider.assert_not_called()
             runtime.execute(q,engineer,synthetic_confirmed=True)
             provider.assert_called_once()
+            self.assertEqual(response.pipeline_stages["release"]["completeness"]["status"], "refused")
             self.assertEqual(run.call_args.args[0],q)
             self.assertEqual(run.call_args.args[2],"engineering")
 

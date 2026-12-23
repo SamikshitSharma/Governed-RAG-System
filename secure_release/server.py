@@ -6,7 +6,7 @@ from pathlib import Path
 import platform
 import sqlite3
 
-from secure_release.state import STATE, catalog_status, lock_state, validate_state
+from secure_release.state import STATE, catalog_status, lock_state, require_operational, validate_state
 
 SQLITE_SOURCE = "2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76"
 
@@ -54,6 +54,7 @@ def main() -> None:
     require_sqlite()
     with lock_state(STATE):
         validate_state(STATE, require_mount=True)
+        require_operational(STATE)  # Never serve a backup copy or a quarantined recovery.
 
         from api.main import app
         from fastapi import HTTPException

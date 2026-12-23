@@ -34,6 +34,33 @@ export type Governance = {
   fallback_reason?: string | null;
   lifecycle: Record<string, string>;
   timings_ms: Record<string, number>;
+  /** Public-corpus only: how the date of the cited or matching publication bears on applicability. */
+  applicability?: { kind: string; message: string; sources: { title: string; publication_revision: string | null }[] } | null;
+  /** Public-corpus only: the authorized sections that matched an ambiguous request. */
+  clarification?: { kind: string; message: string; candidates: string[]; more: number } | null;
+  /** The answer's scope, set by trusted server code after release. See Completeness. */
+  completeness?: Completeness;
+};
+/** Source provenance separated from the current governance classification (server-derived, presentation only). */
+export type ProvenanceDetail = {
+  origin: "authentic_public" | "curated_synthetic" | "operator_local" | "unrecognised";
+  source: string; publication_access_class: string | null; classification: string;
+  classification_changed: boolean | null;
+};
+export type CompletenessStatus =
+  | "complete" | "partial" | "clarification_required" | "review_required" | "refused" | "not_assessed";
+export type Omission = {
+  facet: string | null; section: string | null; reason: string; message: string;
+  list_items?: number; list_items_counted_to_end?: boolean;
+};
+/**
+ * "complete": the answer includes the whole text of the matched section. "partial": supported, but part of the
+ * matched section is omitted (see omissions). "not_assessed": the corpus makes no completeness claim.
+ * Withheld decisions report whether rephrasing can resolve them.
+ */
+export type Completeness = {
+  status: CompletenessStatus; basis: string | null; message: string | null; omissions: Omission[];
+  sources: { chunk_id: string; title: string }[]; more_sources: number;
 };
 export type Terminal = {
   decision: "answer" | "refuse" | "flag";
@@ -42,7 +69,7 @@ export type Terminal = {
   retrieval_metadata?: Citation[];
   governance: Governance;
 };
-export type QueryResult = { question: string; answer: string; terminal: Terminal; duration: number };
+export type QueryResult = { id: string; question: string; answer: string; terminal: Terminal; duration: number };
 export type Send = (path: string, init?: RequestInit) => Promise<Response>;
 export type Metric = { numerator: number; denominator: number };
 export type Research = {
@@ -76,6 +103,7 @@ export function label(value: string) {
 export function corpusName(value: string) {
   if (value.startsWith("alder-circuit-enterprise")) return "Alder Circuit enterprise";
   if (value.startsWith("alder-circuit")) return "Alder Circuit";
+  if (value === "ukgov-functional-standards-public-v1") return "UK Government Functional Standards (GOV.UK, OGL v3.0)";
   return value === "original-synthetic" ? "Original synthetic corpus" : value;
 }
 
@@ -158,4 +186,23 @@ export async function readQuery(response: Response) {
     throw new Error("The query ended before a complete release decision was received.");
   }
   return { terminal, answer: terminal.decision === "answer" ? chunks.join("\n\n") : "" };
+}
+
+const origins: Record<ProvenanceDetail["origin"], string> = {
+  authentic_public: "Authentic public source",
+  curated_synthetic: "Curated synthetic source",
+  operator_local: "Operator-supplied local source",
+  unrecognised: "Recorded provenance",
+};
+
+export function originName(detail: ProvenanceDetail) {
+  return origins[detail.origin];
+}
+
+/** How the current classification relates to the source, without implying the publisher assigned it. */
+export function classificationBasis(detail: ProvenanceDetail) {
+  if (detail.origin !== "authentic_public") return null;
+  return detail.classification_changed
+    ? `Changed by operator reclassification from the publication overlay class ${label(detail.publication_access_class ?? "")}.`
+    : "Simulated demonstration overlay assigned at publication, not the publisher's permission model.";
 }

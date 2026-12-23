@@ -15,9 +15,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
 from api.auth import Authenticated
-from audit_logger import AuditLogger
+from authorization import CONFIGURATION_VERSION, POLICY_VERSION
 from models import DecisionType
 from enterprise.catalog import Catalog, MAX_BYTES, Rejected, Source, active
+from enterprise.public_corpus import provenance_detail, publication_revision
 
 router = APIRouter()
 MAX_BODY = (MAX_BYTES * 4 // 3) + 4_096
@@ -85,9 +86,34 @@ def inventory_snapshot(actor):
         raise to_http(exc) from None
 
 
+def date_basis(rows):
+    """Label each visible version's date: a stated effective date, or a GOV.UK publication revision (provenance).
+
+    Version rows are immutable, so reading their server-assigned source_version after the snapshot cannot mix
+    states; CatalogRead still withholds the response if the catalog generation changed meanwhile.
+    """
+    ids = sorted({row["version_id"] for row in rows})
+    labels = {}
+    with profile().transaction() as db:
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            labels.update((row[0], row[1]) for row in db.execute(
+                f"SELECT id,source_version FROM versions WHERE id IN ({','.join('?' * len(batch))})",
+                batch))
+    for row in rows:
+        revision = publication_revision(row["effective"], labels.get(row["version_id"]), row["provenance"])
+        row["date_basis"] = "publication_revision" if revision else "effective"
+        row["provenance_detail"] = provenance_detail(row["provenance"], row["authority"])
+    return rows
+
+
 @router.get("/catalog")
 def inventory(actor: Authenticated):
     generation, rows = inventory_snapshot(actor)
+    try:
+        rows = date_basis(rows)
+    except sqlite3.Error as exc:
+        raise to_http(exc) from None
     return CatalogRead(actor, generation, {"documents": rows})
 
 
@@ -134,7 +160,15 @@ async def mutate_endpoint(request: Request, actor: Authenticated):
 @router.get("/catalog-audit")
 def audit_endpoint(actor: Authenticated):
     try:
-        return CatalogRead(actor, None, {"events": profile().review_mutations(actor)})
+        return CatalogRead(actor, *profile().review_mutations(actor))
+    except (Rejected, sqlite3.Error) as exc:
+        raise to_http(exc) from None
+
+
+@router.get("/decision-audit")
+def decisions_endpoint(actor: Authenticated):
+    try:
+        return CatalogRead(actor, *profile().review_decisions(actor))
     except (Rejected, sqlite3.Error) as exc:
         raise to_http(exc) from None
 
@@ -143,6 +177,7 @@ def audit_endpoint(actor: Authenticated):
 def history_endpoint(actor: Authenticated, document_id: Annotated[str, Query(pattern=r"^[a-f0-9]{32}$")]):
     try:
         generation, payload = profile().version_history(actor, document_id)
+        payload["versions"] = date_basis(payload["versions"])
         return CatalogRead(actor, generation, payload)
     except (Rejected, sqlite3.Error) as exc:
         raise to_http(exc) from None
@@ -152,6 +187,7 @@ def history_endpoint(actor: Authenticated, document_id: Annotated[str, Query(pat
 def citation_endpoint(actor: Authenticated, chunk_id: Annotated[str, Query(pattern=r"^[a-f0-9]{32}_[a-f0-9]{32}_[0-9]{3}$")]):
     try:
         generation, payload = profile().citation(actor, chunk_id)
+        payload["provenance_detail"] = provenance_detail(payload["provenance"], payload["authority"])
         return CatalogRead(actor, generation, payload)
     except (Rejected, sqlite3.Error) as exc:
         raise to_http(exc) from None
@@ -171,16 +207,13 @@ def events(*items):
 
 
 async def send_current(actor, generation, send_response, scope, receive, send):
-    try:
-        conn = await run_in_threadpool(Catalog().release_lock, actor, generation)
-    except (Rejected, sqlite3.Error):
-        return False
+    """Send only while the actor and generation are current. Raises before anything is sent if they are not."""
+    conn = await run_in_threadpool(Catalog().release_lock, actor, generation)
     try:
         async with asyncio.timeout(1):
             await send_response(scope, receive, send)
     finally:
         conn.close()
-    return True
 
 
 class CatalogRead(JSONResponse):
@@ -189,21 +222,33 @@ class CatalogRead(JSONResponse):
         super().__init__(payload, headers={"Cache-Control": "no-store"})
 
     async def __call__(self, scope, receive, send):
-        if not await send_current(self.actor, self.generation, super().__call__, scope, receive, send):
+        try:
+            await send_current(self.actor, self.generation, super().__call__, scope, receive, send)
+        except (Rejected, sqlite3.Error):
             changed = JSONResponse({"detail": "catalog-view-changed"}, status_code=409,
                                    headers={"Cache-Control": "no-store"})
             await changed(scope, receive, send)
 
 
 class GuardedEvents(Response):
-    """Serialize a single bounded ASGI body handoff against catalog mutations/revocations."""
+    """Record the decision durably, then serialize one bounded ASGI body handoff against mutations and revocations.
+
+    Nothing is sent until the record of the decision that the body carries is committed. If the record or
+    the final check fails, the client gets a 503 that holds no part of the decision. No catalog lock is held between the
+    commit and the handoff, so the handoff checks the session and generation again.
+    """
 
     media_type = "text/event-stream"
 
     def __init__(self, actor, response, generation, withheld):
         self.actor = actor
-        self.result = response
         self.generation = generation
+        answered = response.final_decision == DecisionType.ANSWER
+        self.record = {
+            "query_id": response.query_id, "decision": response.final_decision.value, "reason_code": response.reason_code,
+            "policy_version": POLICY_VERSION,
+            "configuration_version": response.pipeline_stages["release"].get("configuration_version", CONFIGURATION_VERSION),
+            "evidence": [source["chunk_id"] for source in response.source_traces] if answered else []}
         safe_governance = {k: v for k, v in response.pipeline_stages["release"].items()
                            if k not in {"provider_usage", "provider_calls"}}
         if actor.role not in {"admin", "auditor"}:
@@ -211,11 +256,15 @@ class GuardedEvents(Response):
                 safe_governance.pop(key, None)
             timing = safe_governance["timings_ms"].get("total")
             safe_governance["timings_ms"] = {"total": timing} if timing is not None else {}
-        if response.final_decision == DecisionType.ANSWER:
+        if answered:
             body = events(
                 {"type": "chunk", "content": response.response_text},
                 {"type": "complete", "decision": "answer", "reason_code": response.reason_code,
                  "query_id": response.query_id, "governance": safe_governance,
+                 # Same diagnostic fields as the standard serializer and withheld events; null means unmeasured.
+                 "risk": None if response.governance_decision.risk_level is None
+                 else response.governance_decision.risk_level.value,
+                 "trust_score": response.trust_score, "faithfulness_score": response.faithfulness_score,
                  "retrieval_metadata": response.source_traces},
             )
         else:
@@ -225,17 +274,37 @@ class GuardedEvents(Response):
         super().__init__(body, headers={"Cache-Control": "no-store"})
 
     async def __call__(self, scope, receive, send):
-        if not await send_current(self.actor, self.generation, super().__call__, scope, receive, send):
-            # The withheld response contains no source identities, draft or previous decision.
-            safe = {"type": "refusal", "decision": "refuse", "reason_code": "query-snapshot-invalidated",
-                    "reason": "Access or the active catalog changed while the query was running.",
-                    "governance": {"lifecycle": {"release": "failed"}, "timings_ms": {},
-                                   "evidence_status": "not_run", "conflict_status": "not_run",
-                                   "verification_status": "not_run", "inference_backend": None}}
-            await Response(events(safe), media_type=self.media_type,
-                           headers={"Cache-Control": "no-store"})(scope, receive, send)
+        try:
+            try:
+                await self.save(self.record)
+                await send_current(self.actor, self.generation, super().__call__, scope, receive, send)
+                return
+            except Rejected as changed:
+                if changed.status != 409:
+                    raise
+            await self.save(self.record | {"decision": "refuse", "reason_code": "query-snapshot-invalidated",
+                                           "evidence": []}, event="invalidated")
+        except (Rejected, sqlite3.Error) as failure:
+            await JSONResponse({"detail": "decision-release-unavailable"}, status_code=503,
+                               headers={"Cache-Control": "no-store"})(scope, receive, send)
+            print(json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(), "event": "decision_withheld",
+                              "error_type": type(failure).__name__, "query_id": self.record["query_id"]}), flush=True)
             return
-        await run_in_threadpool(AuditLogger().log_rag_response, self.result)
+        # The withheld response contains no source identities, draft or previous decision.
+        safe = {"type": "refusal", "decision": "refuse", "reason_code": "query-snapshot-invalidated",
+                "reason": "Access or the active catalog changed while the query was running.",
+                # Same measurement contract as other terminal events; null because nothing is released.
+                "risk": None, "trust_score": None, "faithfulness_score": None,
+                "governance": {"lifecycle": {"release": "failed"}, "timings_ms": {},
+                               "evidence_status": "not_run", "conflict_status": "not_run",
+                               "verification_status": "not_run", "inference_backend": None,
+                               "completeness": {"status": "refused", "basis": None, "message": None,
+                                                "omissions": [], "sources": [], "more_sources": 0}}}
+        await Response(events(safe), media_type=self.media_type,
+                       headers={"Cache-Control": "no-store"})(scope, receive, send)
+
+    async def save(self, record, **event):
+        await run_in_threadpool(lambda: Catalog().record_decision(self.actor, self.generation, record, **event))
 
 
 async def guarded_query(request, actor, payload, withheld):

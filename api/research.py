@@ -105,8 +105,11 @@ def research_summary(principal: Authenticated):
         from secure_release.state import read_research
 
         try:
-            return CatalogRead(principal, None, read_research(Path("/state")))
-        except (OSError, ValueError, KeyError, TypeError):
+            frozen = read_research(Path("/state"))
+            if frozen is None:  # A public-corpus release holds no research results.
+                raise ValueError("Not applicable to this corpus.")
+            return CatalogRead(principal, None, frozen)
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError):
             raise HTTPException(status_code=503, detail="Verified research results are unavailable.") from None
     root = Path(os.getenv("GOVERNED_RAG_RESEARCH_DIR", str(BASE_DIR.parent / "Research_Evidence")))
     try:

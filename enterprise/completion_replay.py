@@ -72,7 +72,8 @@ def replay(output, live):
         try:
             with output.open("x", encoding="utf8") as record, TestClient(app) as client:
                 for case in cases:
-                    subject = "op08-completion-" + case["role"]
+                    # One principal per case: rotation never re-enables or changes research eligibility.
+                    subject = "op08-completion-" + case["id"].lower()
                     token = catalog.Catalog().rotate(subject, case["role"], ttl=120,
                                                      research=case["id"] != "L4")
                     headers = {"Authorization": "Bearer " + token, "X-Synthetic-Research": "confirmed"}

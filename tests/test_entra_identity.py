@@ -21,6 +21,7 @@ except ModuleNotFoundError as error:
 from fastapi.testclient import TestClient
 
 from api.main import app
+import secure_release.state as state
 from enterprise.catalog import Catalog, hash_bytes
 from enterprise.entra_identity import EntraIdentity, IdentityRejected
 
@@ -166,10 +167,83 @@ class EntraTests(TestCase):
         self.catalog.revoke(SUBJECT)
         with self.assertRaisesRegex(IdentityRejected, "Principal is unavailable"):
             self.sign_in()
-        self.catalog.rotate(SUBJECT, "manager", research=True)
+        with self.catalog.transaction(write=True) as db:
+            # Rotation can no longer change eligibility; model a principal made research-eligible out of band.
+            db.execute("UPDATE principals SET enabled=1, role='manager' WHERE subject=?", (SUBJECT,))
+            db.execute("INSERT INTO research_principals VALUES(?)", (SUBJECT,))
         with self.assertRaisesRegex(IdentityRejected, "Principal is unavailable"):
             self.sign_in()
         self.assertEqual(self.federated_count(), 0)
+
+    def binding_rows(self):
+        with self.catalog.transaction() as db:
+            return [tuple(row) for row in db.execute("SELECT * FROM entra_subjects ORDER BY 1, 2")]
+
+    def federated_role(self):
+        actor = self.catalog.authenticate(hash_bytes(self.sign_in().encode("ascii")))
+        return actor.subject, actor.role, actor.research
+
+    def test_rotation_cannot_elevate_or_reactivate_a_bound_principal(self):
+        bindings = self.binding_rows()
+        approval = {"authorization": "OWNER-APPROVAL-FIXTURE-001", "rationale": "Synthetic owner-approved fixture"}
+        with self.assertRaisesRegex(ValueError, "cannot change a principal's role"):
+            self.catalog.rotate(SUBJECT, "admin")
+        self.assertEqual(self.federated_role(), (SUBJECT, "public", False))
+        self.catalog.revoke(SUBJECT)
+        with self.assertRaises(Catalog.PrincipalDisabled):
+            self.catalog.rotate(SUBJECT, "public")
+        for role, basis, message in (("admin", "administrative-disable", "cannot change a principal's role"),
+                                     ("public", "recovery-hold", "basis does not match")):
+            with self.subTest(role=role, basis=basis), self.assertRaisesRegex(ValueError, message):
+                self.catalog.reinstate(SUBJECT, role, basis=basis, **approval)
+            with self.assertRaisesRegex(IdentityRejected, "Principal is unavailable"):
+                self.sign_in()
+        # Only the explicit reinstatement restores access, and only with the recorded role.
+        self.catalog.reinstate(SUBJECT, "public", basis="administrative-disable", **approval)
+        self.assertEqual(self.federated_role(), (SUBJECT, "public", False))
+        # A restore holds the bound principal too; the binding does not bypass the hold.
+        state.reset_sessions(self.database, "restore")
+        with self.assertRaisesRegex(IdentityRejected, "Principal is unavailable"):
+            self.sign_in()
+        with self.assertRaises(Catalog.PrincipalDisabled):
+            self.catalog.rotate(SUBJECT, "public")
+        self.catalog.reinstate(SUBJECT, "public", basis="recovery-hold", **approval)
+        self.assertEqual(self.federated_role(), (SUBJECT, "public", False))
+        self.assertEqual(self.binding_rows(), bindings, "Identity lifecycle changes altered the external binding.")
+
+    def test_undelivered_reinstatement_and_recovery_quarantine_keep_federated_sign_in_closed(self):
+        import enterprise.catalog as catalog_module
+        from enterprise.catalog import hand_off
+
+        bindings = self.binding_rows()
+        approval = {"authorization": "OWNER-APPROVAL-FIXTURE-001", "rationale": "Synthetic owner-approved fixture"}
+        self.catalog.revoke(SUBJECT)
+        output = self.database.parent / "reinstated.token"
+        for target in ("write", "fsync", "link"):
+            with self.subTest(target=target), \
+                    patch.object(catalog_module.os, target, side_effect=OSError("synthetic delivery failure")), \
+                    self.assertRaises(OSError):
+                hand_off(self.catalog, output, lambda deliver: self.catalog.reinstate(
+                    SUBJECT, "public", basis="administrative-disable", deliver=deliver, **approval))
+            self.assertFalse(output.exists())
+            with self.assertRaisesRegex(IdentityRejected, "Principal is unavailable"):
+                self.sign_in()
+        # Identity state rebuilt from a backup alone is quarantined for good: no credential path, before or
+        # after a restart, and the existing binding never yields a federated session.
+        with self.catalog.transaction(write=True) as db:
+            db.execute("INSERT INTO recovery_quarantine VALUES(1,?,'backup:synthetic')", (time.time(),))
+        for restarted in (self.catalog, Catalog(self.database)):
+            restarted.initialize()
+            for name, attempt in (
+                    ("reinstate", lambda: restarted.reinstate(SUBJECT, "public", basis="administrative-disable",
+                                                              **approval)),
+                    ("rotate", lambda: restarted.rotate(SUBJECT, "public")),
+                    ("provision", lambda: restarted.rotate("op08-tenant-unknown", "manager"))):
+                with self.subTest(name=name), self.assertRaises(Catalog.RecoveryQuarantined):
+                    attempt()
+            with self.assertRaisesRegex(IdentityRejected, "Principal is unavailable"):
+                self.sign_in()
+        self.assertEqual(self.binding_rows(), bindings)
 
     def test_owner_binding_is_persistent_and_conflicts_do_not_change_it(self):
         other_subject = "op08-tenant-reviewer"

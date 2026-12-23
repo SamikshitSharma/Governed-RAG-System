@@ -7,6 +7,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ reso
   switch (resource) {
     case "catalog":
     case "catalog-audit":
+    case "decision-audit":
       return proxyBackend(request, "/" + resource);
     case "catalog-history":
     case "catalog-citation":

@@ -11,6 +11,8 @@ staging=$(realpath "${1:?Supply the authenticated handoff directory}")
 test "$(id -u)" = 0
 cd "$staging"
 sha256sum --check SHA256SUMS
+# Only the seed command's output goes into service, never a backup: the copy below would leave its manifest behind.
+test ! -e pilot-seed/backup-sha256.json
 
 disk=$(readlink -e /dev/disk/azure/scsi1/lun0)
 test -b "$disk"

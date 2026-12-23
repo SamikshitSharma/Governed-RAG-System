@@ -133,3 +133,37 @@ class ReclassificationPrecedenceTests(TestCase):
             row = db.execute("SELECT actor,result,reason FROM mutations WHERE request_id=?",
                              (response.headers["x-request-id"],)).fetchone()
             self.assertEqual(tuple(row), ("op08-pilot-admin", "rejected", "publication-rolled-back"))
+
+
+class PilotPrincipalContractTests(TestCase):
+    """PR review 4800889336: the guest issues only op08-pilot principals with fixed roles."""
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "catalog.sqlite"
+        path.touch()
+        self.catalog = Catalog(path)
+        self.catalog.initialize()
+
+    def test_bootstrap_subjects_authenticate_with_their_issued_role_only(self):
+        import hashlib
+
+        for role in ("public", "manager", "admin"):  # Mirrors infra/private-pilot/bootstrap-guest.sh.
+            with self.subTest(role=role):
+                token = self.catalog.rotate(f"op08-pilot-{role}", role)
+                actor = self.catalog.authenticate(hashlib.sha256(token.encode("ascii")).hexdigest())
+                self.assertEqual((actor.subject, actor.role, actor.research), (f"op08-pilot-{role}", role, False))
+        self.assertIsNone(self.catalog.authenticate(hashlib.sha256(b"unissued").hexdigest()))
+
+    def test_malformed_subjects_unknown_roles_and_ineligible_research_fail_closed(self):
+        for subject in ("pilot-admin", "OP08-pilot-admin", "op08-pilot/admin", "op08-pilot admin",
+                        "op08-" + "a" * 33, "op08-"):
+            with self.subTest(subject=subject), self.assertRaises(ValueError):
+                self.catalog.rotate(subject, "admin")
+        with self.assertRaises(ValueError):
+            self.catalog.rotate("op08-pilot-root", "root")
+        with self.assertRaises(ValueError):
+            self.catalog.rotate("op08-pilot-public", "public", research=True)
+        with self.catalog.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM principals").fetchone()[0], 0)

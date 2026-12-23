@@ -353,3 +353,175 @@ class Operation07Tests(unittest.TestCase):
         self.assertEqual(adapter.usage[0]["status"], "transport-failure")
         self.assertIsNone(adapter.usage[0]["input_tokens"])
         self.assertNotIn(b"private diagnostic", (self.folder / "ledger.sqlite").read_bytes())
+
+    def test_hybrid_outcomes_report_unscored_risk_through_the_api(self):
+        # PR review 4770228072: hybrid ranks are not calibrated to the legacy similarity
+        # thresholds, so every hybrid outcome must expose a null risk and an explicit basis.
+        # Trust and faithfulness are never measured on the hybrid path: both serializers must
+        # report them as explicit nulls, never as numeric zeroes.
+        from api.main import _completion_payload, _public_governance, _risk, _withheld_payload
+        from enterprise.api import GuardedEvents
+
+        def enterprise_terminal(result):
+            body = GuardedEvents(SimpleNamespace(role="public"), result, 0, _withheld_payload).body.decode()
+            return [json.loads(line[len("data: "):]) for line in body.splitlines() if line.startswith("data: ")][-1]
+
+        common = dict(effective_from="2020-01-01")
+        answered = self.execute(self.index([chunk("p", "public", "Handover period: 3 days", **common)]),
+                                [assessment(["p:1"]), draft((1, "The handover lasts 3 days.", ["p:1"])),
+                                 review("supported")])[0]
+        flagged = self.execute(self.index([chunk("p", "public", "Handover period: 3 days")], "flag.sqlite"),
+                               [assessment(["p:1"], judgment="uncertain")])[0]
+        refused = self.execute(self.index([chunk("p", "public", "Handover period: 3 days")], "refuse.sqlite"),
+                               [assessment([])])[0]
+        outcomes = {"answer": answered, "flag": flagged, "refuse": refused}
+        for expected, result in outcomes.items():
+            with self.subTest(outcome=expected):
+                self.assertEqual(result.final_decision.value, expected)
+                decision = result.governance_decision
+                self.assertIsNone(decision.risk_level)
+                self.assertIsNone(decision.risk_score)
+                self.assertIsNone(decision.confidence_score)
+                self.assertIsNone(_risk(result))
+                self.assertEqual(_public_governance(result)["risk_basis"], "unscored-hybrid")
+                self.assertIsNone(result.pipeline_stages["release"]["fallback_reason"])
+                self.assertIsNone(result.trust_score)
+                self.assertIsNone(result.faithfulness_score)
+                standard = _completion_payload(result) if expected == "answer" else _withheld_payload(result)
+                enterprise = enterprise_terminal(result)
+                for payload in (standard, enterprise):
+                    self.assertEqual(payload["decision"], expected)
+                    self.assertEqual(payload["governance"]["risk_basis"], "unscored-hybrid")
+                    for key in ("risk", "trust_score", "faithfulness_score"):
+                        self.assertIn(key, payload)
+                        self.assertIsNone(payload[key])
+
+    def test_measured_zero_measured_and_unmeasured_scores_stay_distinct_on_the_wire(self):
+        # Owner decision: null means unavailable and a measured 0.0 stays 0.0 in every serializer.
+        # The scores are diagnostics, so the release fields must not depend on them.
+        from dataclasses import replace
+        from api.main import _completion_payload, _json_dumps, _withheld_payload
+        from enterprise.api import GuardedEvents
+
+        def enterprise_terminal(result):
+            body = GuardedEvents(SimpleNamespace(role="public"), result, 0, _withheld_payload).body.decode()
+            return [line[len("data: "):] for line in body.splitlines() if line.startswith("data: ")][-1]
+
+        common = dict(effective_from="2020-01-01")
+        answered = self.execute(self.index([chunk("p", "public", "Handover period: 3 days", **common)]),
+                                [assessment(["p:1"]), draft((1, "The handover lasts 3 days.", ["p:1"])),
+                                 review("supported")])[0]
+        refused = self.execute(self.index([chunk("p", "public", "Handover period: 3 days")], "refuse.sqlite"),
+                               [assessment([])])[0]
+        scores = {"measured": (0.8611, 1.0), "measured-zero": (0.0, 0.0), "unavailable": (None, None)}
+        for base, standard in ((answered, _completion_payload), (refused, _withheld_payload)):
+            release = {}  # Per serializer: enterprise events carry a narrower governance view.
+            for label, (trust, faithfulness) in scores.items():
+                result = replace(base, trust_score=trust, faithfulness_score=faithfulness)
+                for name, wire in (("standard", _json_dumps(standard(result))), ("enterprise", enterprise_terminal(result))):
+                    with self.subTest(decision=base.final_decision.value, scores=label, serializer=name):
+                        payload = json.loads(wire)
+                        self.assertEqual((payload["trust_score"], payload["faithfulness_score"]), (trust, faithfulness))
+                        for key, value in (("trust_score", trust), ("faithfulness_score", faithfulness)):
+                            self.assertIsInstance(payload[key], float if value is not None else type(None))
+                            self.assertIn(f'"{key}": {"null" if value is None else value}', wire)
+                        fields = {key: payload[key] for key in ("type", "decision", "reason_code", "governance")}
+                        release.setdefault(name, fields)
+                        self.assertEqual(fields, release[name], "Diagnostic scores changed the release fields.")
+
+    def test_local_fallback_reports_its_diagnostic_risk_without_the_hybrid_basis(self):
+        # The isolated local fallback keeps the legacy diagnostic risk. It never controls release.
+        # A separate process releases the Chroma file handles before Windows cleanup.
+        import subprocess
+        import sys
+
+        question = "What is the cash review cycle?"
+        self.assertTrue(allowed_question(question, "public"))
+        probe = """
+import json, sys
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import patch
+import query
+from api.main import _public_governance, _risk
+from experiments.corpus import DATA, build_index, read
+from modern_rag import runtime as modern
+store = Path(sys.argv[1]); build_index(store, read(DATA / 'corpus-v1.json'))
+for active in (patch.object(modern, 'FALLBACK_STORE', store), patch.object(modern, 'EMBEDDING_BACKEND', 'local')):
+    active.start()
+def run(role, q):
+    r = modern.fallback(q, 'test', role, 'provider-or-index-unavailable', [])
+    return {'governance': _public_governance(r), 'risk': _risk(r), 'decision': r.final_decision.value,
+            'reason': r.reason_code, 'evaluated': r.evaluation_result is not None,
+            'retrieval': r.retrieval_result.confidence_score, 'trust': r.trust_score, 'faithfulness': r.faithfulness_score}
+results = [run(role, q) for role, q in json.loads(sys.argv[2])]
+role, q = json.loads(sys.argv[2])[0]
+with patch.object(query, 'FaithfulnessEvaluator') as evaluator:
+    evaluator.return_value.evaluate.return_value = NS(faithfulness=NS(confidence=0.0),
+                                                      hallucination_risk=NS(citation_density=0.0))
+    results.append(run(role, q))
+with patch.object(query, 'FaithfulnessEvaluator') as evaluator:
+    evaluator.return_value.evaluate.side_effect = RuntimeError('synthetic evaluator failure')
+    results.append(run(role, q))
+print('PROBE ' + json.dumps(results, default=str))
+"""
+        # Same question: the executive is authorized (answer), public is not (refusal before generation).
+        cases = json.dumps([["executive", question], ["public", question]])
+        completed = subprocess.run([sys.executable, "-B", "-c", probe, str(self.folder / "fallback"), cases],
+                                   check=True, capture_output=True, text=True, timeout=240,
+                                   cwd=Path(__file__).resolve().parents[1])
+        line = next(row for row in completed.stdout.splitlines() if row.startswith("PROBE "))
+        answered, withheld, zero, failed = json.loads(line[len("PROBE "):])
+        for observed in (answered, withheld):
+            governance = observed["governance"]
+            self.assertNotIn("risk_basis", governance)
+            self.assertEqual(governance["fallback_reason"], "provider-or-index-unavailable")
+            self.assertEqual(governance["embedding_model"], "signed-token-hash-v1")
+            self.assertIn(observed["risk"], {"low", "medium", "high", "critical"})
+        # The local evaluator measured the released answer, so its scores are real numbers.
+        self.assertEqual(answered["decision"], "answer")
+        self.assertTrue(answered["evaluated"])
+        self.assertTrue(0.0 <= answered["faithfulness"] <= 1.0 and 0.0 <= answered["trust"] <= 1.0)
+        # Nothing was generated or evaluated for the withheld outcome: unavailable, not zero.
+        self.assertEqual(withheld["decision"], "refuse")
+        self.assertFalse(withheld["evaluated"])
+        self.assertIsNone(withheld["faithfulness"])
+        self.assertIsNone(withheld["trust"])
+        # A measured zero stays zero; an evaluator failure is unavailable. Neither changes the release.
+        self.assertEqual(zero["faithfulness"], 0.0)
+        self.assertEqual(zero["trust"], round(0.45 * zero["retrieval"], 4))
+        self.assertIsNone(failed["faithfulness"])
+        self.assertIsNone(failed["trust"])
+        self.assertFalse(failed["evaluated"])
+        for variant in (zero, failed):
+            self.assertEqual((variant["decision"], variant["reason"]), (answered["decision"], answered["reason"]))
+
+    def test_openai_embedding_uses_the_pinned_httpx_transport(self):
+        # PR review 4768878095: OpenAI uses httpx, Anthropic uses httpx2. Exercise each real client.
+        import httpx
+
+        ledger = Ledger(self.folder / "ledger.sqlite", {"openai": (1, 50_000_000)})
+        adapter = Provider(ledger, "experiment", key_reader=lambda _: "test-key")
+        requests = []
+
+        def handle(request):
+            requests.append((request.url.host, request.url.path, json.loads(request.content)))
+            return httpx.Response(200, json={
+                "object": "list", "model": EMBED, "usage": {"prompt_tokens": 1, "total_tokens": 1},
+                "data": [{"object": "embedding", "index": 0, "embedding": [1.0] * 1536}],
+            })
+
+        # Replace only the module reference used by the adapter so the SDK still sees the real httpx.Client type.
+        made = []
+
+        def factory(**kwargs):
+            made.append(kwargs)
+            return httpx.Client(transport=httpx.MockTransport(handle), **kwargs)
+
+        with patch("modern_rag.providers.httpx", SimpleNamespace(Client=factory)):
+            self.assertEqual(len(adapter.embed(["synthetic"], "query_embedding")[0]), 1536)
+        self.assertEqual(made, [{"trust_env": False, "timeout": 12}])
+        self.assertEqual([(host, path) for host, path, _ in requests], [("api.openai.com", "/v1/embeddings")])
+        self.assertEqual(requests[0][2], {"model": EMBED, "input": ["synthetic"], "dimensions": 1536,
+                                          "encoding_format": "float"})
+        self.assertEqual(adapter.calls[0]["status"], "complete")

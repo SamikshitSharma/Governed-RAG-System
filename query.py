@@ -178,9 +178,10 @@ def run_query(
                         pass  # Diagnostic only. The trusted release check has already passed.
                 elif verification.status == "uncertain":
                     decision = DecisionType.FLAG
-    score = faithfulness.faithfulness.confidence if faithfulness else 0.0
+    # Without a local faithfulness evaluation there is no measurement to report: None, not 0.0.
+    score = faithfulness.faithfulness.confidence if faithfulness is not None else None
     trust = round((0.45 * retrieval.confidence_score + 0.35 * score +
-                   0.20 * faithfulness.hallucination_risk.citation_density), 4) if faithfulness else 0.0
+                   0.20 * faithfulness.hallucination_risk.citation_density), 4) if faithfulness is not None else None
     timings["total"] = round((perf_counter() - start) * 1000, 2)
     governance = {
         "evidence_status": assessment.status if assessment else "not_run",

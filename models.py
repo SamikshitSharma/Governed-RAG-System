@@ -228,8 +228,10 @@ class RAGResponse(DataModel):
     evaluation_result: Optional[EvaluationResult] = None
     total_latency_ms: float = 0.0
     cost_usd: float = 0.0
-    trust_score: float = 0.0
-    faithfulness_score: float = 0.0
+    # None means not measured (for example, the unscored hybrid path or a response that was never
+    # generated). A measured zero stays 0.0. Neither value controls release.
+    trust_score: Optional[float] = None
+    faithfulness_score: Optional[float] = None
     source_traces: List[Dict[str, Any]] = field(default_factory=list)
     pipeline_stages: Dict[str, Any] = field(default_factory=dict)
     release_reason: str | None = None

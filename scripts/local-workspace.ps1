@@ -16,6 +16,11 @@ $node = (Get-Command node.exe).Source
 $ports = if ($Profile -eq 'Demo') { @(8002, 3002) } else { @(8000, 3000) }
 $pidFile = Join-Path $profileDir 'listeners.json'
 $credentialPointer = Join-Path $profileDir 'credentials-directory.txt'
+# Health checks address 127.0.0.1 only. PowerShell 7 can exclude them from a configured proxy explicitly.
+# Windows PowerShell 5.1 has no -NoProxy, and .NET Framework never routes loopback requests through a
+# proxy, so the process-wide proxy configuration of a shared host is deliberately left untouched.
+$loopback = @{}
+if ((Get-Command Invoke-RestMethod).Parameters.ContainsKey('NoProxy')) { $loopback.NoProxy = $true }
 
 function Get-Listener([int]$Port) {
     $record = netstat.exe -ano -p tcp | Select-String "127\.0\.0\.1:$Port\s+\S+\s+LISTENING\s+\d+\s*$" | Select-Object -First 1
@@ -32,7 +37,9 @@ function New-Credentials {
 
 function Stop-OwnedListeners {
     if (-not (Test-Path -LiteralPath $pidFile)) { return }
-    foreach ($item in @(Get-Content -LiteralPath $pidFile -Raw | ConvertFrom-Json)) {
+    # Windows PowerShell 5.1 emits a JSON array as one object; wrapping the pipeline in @() would nest it.
+    $records = Get-Content -LiteralPath $pidFile -Raw | ConvertFrom-Json
+    foreach ($item in @($records)) {
         $bound = Get-Listener $item.port
         if ($bound -ne $item.id) { continue }
         $current = Get-Process -Id $bound -ErrorAction SilentlyContinue
@@ -48,7 +55,7 @@ if ($Action -eq 'Status') {
         if (-not $active) { "127.0.0.1:$port is offline"; continue }
         $path = if ($port -eq $ports[0]) { '/health' } else { '/api/health' }
         try {
-            $status = Invoke-RestMethod "http://127.0.0.1:$port$path" -TimeoutSec 5 -NoProxy
+            $status = Invoke-RestMethod "http://127.0.0.1:$port$path" -TimeoutSec 5 @loopback
             "127.0.0.1:$port reports $($status.status)"
         } catch { "127.0.0.1:$port is listening but the health check failed" }
     }
@@ -131,7 +138,7 @@ foreach ($port in $ports) {
 ConvertTo-Json -InputObject @($listeners.ToArray()) | Set-Content -LiteralPath $pidFile
 if ($listeners.Count -ne 2) { Stop-OwnedListeners; throw 'One or more services failed to listen. Check the local runtime logs.' }
 try {
-    $status = Invoke-RestMethod "http://127.0.0.1:$($ports[1])/api/health" -TimeoutSec 15 -NoProxy
+    $status = Invoke-RestMethod "http://127.0.0.1:$($ports[1])/api/health" -TimeoutSec 15 @loopback
     if ($status.status -ne 'ok') { throw 'Unexpected health status.' }
 } catch { Stop-OwnedListeners; throw 'The frontend-to-backend health check failed.' }
 "Frontend http://127.0.0.1:$($ports[1]) and backend http://127.0.0.1:$($ports[0]) are healthy."

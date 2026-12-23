@@ -15,7 +15,7 @@ from enterprise.catalog import Catalog, Source, hash_bytes
 from secure_release.server import require_sqlite, sqlite_runtime
 from secure_release.state import (
     CATALOG, LEDGER, MARKER, backup_state, database, file_in, integrity, ledger_fingerprint,
-    local_mount, restore_catalog, snapshot, validate_state,
+    local_mount, recover_state, restore_catalog, snapshot, validate_state,
 )
 
 
@@ -117,22 +117,35 @@ time.sleep(60)
     latest_ledger = ledger_fingerprint(root / LEDGER)
     assert latest_ledger != original_ledger
     marker_path.write_text(json.dumps({**marker, "ledger_sha256": latest_ledger}))
-    restored = restore_catalog(base / "backup", root, base / "restored")
-    restored_db = Catalog(base / "restored" / CATALOG)
-    assert restored["generation"] == mark["generation"] > original_generation
-    assert restored["ledger_sha256"] == latest_ledger
-    assert restored_db.authenticate(recovery_digest) is None
-    assert restored_db.authenticate(hash_bytes(admin.encode())) is None
-    with database(base / "restored" / "pre-restore-catalog.sqlite") as conn:
+    # Operational restore is disabled in this release; recovery yields a quarantined copy only.
+    try:
+        restore_catalog(base / "backup", root, base / "restored")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Operational restore must be refused.")
+    assert not (base / "restored").exists()
+    recovered = recover_state(base / "backup", base / "recovered")
+    recovered_db = Catalog(base / "recovered" / CATALOG)
+    assert recovered["generation"] == mark["generation"] > original_generation
+    assert recovered_db.authenticate(recovery_digest) is None
+    assert recovered_db.authenticate(hash_bytes(admin.encode())) is None
+    try:
+        recovered_db.rotate("op08-phase1-recovery", "public")
+    except Catalog.RecoveryQuarantined:
+        pass
+    else:
+        raise AssertionError("A recovered copy must never issue credentials.")
+    with database(root / CATALOG) as conn:
         assert conn.execute("SELECT revoked FROM sessions WHERE digest=?", (recovery_digest,)).fetchone()[0]
     for name in (CATALOG, LEDGER):
-        integrity(base / "restored" / name)
+        integrity(base / "recovered" / name)
 
     print(json.dumps({"sqlite": sqlite_runtime(), "readers": 2, "writers": 2, "checkpoints": len(results),
                       "commits": 10, "lifecycle": ["create", "replace", "delete"], "denial_samples": sum(sample_counts),
                       "admin_quota_preserved": True, "interrupted_write_rolled_back": True,
-                      "integrity": "ok", "ledger_current_watermark_restored": True,
-                      "offline_restore_preserves_newer_catalog_for_audit": True, "old_tokens_rejected": True},
+                      "integrity": "ok", "operational_restore_refused": True,
+                      "recovery_quarantined_without_credentials": True, "old_tokens_rejected": True},
                      indent=2))
 
 

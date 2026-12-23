@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import sys
 import time
 import uuid
@@ -19,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from api import research
 from enterprise import api as enterprise_api
 from experiments.corpus import DATA as SYNTHETIC_DATA, SyntheticStore, corpus_chunks, demo_active, read, validate_index
-from enterprise.catalog import Catalog, active as enterprise_active
+from enterprise.catalog import Catalog, Rejected, active as enterprise_active
 from enterprise.hosting import enabled as enterprise_hosted_enabled
 from answer_generator import AnswerGenerator
 from modern_rag import runtime as modern
@@ -188,6 +189,22 @@ def _withheld_payload(response: RAGResponse) -> dict[str, object]:
     }
 
 
+def _completion_payload(response: RAGResponse) -> dict[str, object]:
+    return {
+        "type": "complete",
+        "query_id": response.query_id,
+        "decision": response.final_decision.value,
+        "reason_code": response.reason_code,
+        "governance": _public_governance(response),
+        "risk": _risk(response),
+        "sources": [_format_source_label(source) for source in response.source_traces],
+        "trust_score": response.trust_score,
+        "faithfulness_score": response.faithfulness_score,
+        "refusal_reason": None,
+        "retrieval_metadata": response.source_traces,
+    }
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     global _vector_store_ready_task
@@ -199,7 +216,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             "service": "governed-rag-api",
         }
     )
-    if RELEASE_MODE or demo_active() or (enterprise_active() and enterprise_hosted_enabled()):
+    # Opening the catalog is quick, and a failure must stop the start: a failed background task would fail every
+    # later request while /health still reported a working service.
+    if RELEASE_MODE or demo_active() or enterprise_active():
         _vector_store_ready_task = None
         await run_in_threadpool(_initialize_vector_store)
     else:
@@ -254,6 +273,16 @@ class VectorStatsResponse(BaseModel):
 @app.exception_handler(RequestValidationError)
 async def invalid_request(_: Request, __: RequestValidationError) -> JSONResponse:
     return JSONResponse(status_code=422, content={"detail": "Invalid request fields."})
+
+
+@app.exception_handler(sqlite3.Error)
+@app.exception_handler(Rejected)
+async def catalog_unavailable(request: Request, exc: Exception) -> JSONResponse:
+    """A catalog fault outside a route's own handling, such as while authenticating, is a controlled refusal."""
+    _log_json({"timestamp": _utc_timestamp(), "event": "catalog_unavailable", "error_type": type(exc).__name__,
+               "request_id": request.state.request_id})
+    refusal = enterprise_api.to_http(exc)
+    return JSONResponse(status_code=refusal.status_code, content={"detail": refusal.detail})
 
 
 @app.middleware("http")
@@ -377,21 +406,7 @@ async def _stream_query_events(
 
     yield {
         "event": "message",
-        "data": _json_dumps(
-            {
-                "type": "complete",
-                "query_id": response.query_id,
-                "decision": response.final_decision.value,
-                "reason_code": response.reason_code,
-                "governance": _public_governance(response),
-                "risk": _risk(response),
-                "sources": [_format_source_label(source) for source in response.source_traces],
-                "trust_score": response.trust_score,
-                "faithfulness_score": response.faithfulness_score,
-                "refusal_reason": None,
-                "retrieval_metadata": response.source_traces,
-            }
-        ),
+        "data": _json_dumps(_completion_payload(response)),
     }
 
 

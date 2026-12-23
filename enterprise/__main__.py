@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from enterprise.catalog import Catalog, DATABASE, RUNTIME
+from enterprise.catalog import Catalog, DATABASE, DEFAULT_RUNTIME, RUNTIME, hand_off
 from enterprise.corpus import benchmark_summary, plan, publish
 from enterprise.hosting import LIMITS, ledger, load_key
 from modern_rag.providers import EMBED, MODELS, Provider, RUNTIME as OP07_RUNTIME, prewarm_sdks
@@ -56,7 +56,7 @@ def main():
     rotate.add_argument("--research", action="store_true")
     revoke = ops.add_parser("revoke")
     revoke.add_argument("subject")
-    for cmd in ("plan", "publish", "ledger"):
+    for cmd in ("plan", "publish", "ledger", "plan-public", "publish-public"):
         action = ops.add_parser(cmd)
         action.add_argument("--output", type=Path)
     args = cli.parse_args()
@@ -64,12 +64,32 @@ def main():
     if args.command == "prepare":
         catalog.initialize()
         return
+    if args.command in {"plan-public", "publish-public"}:
+        # The authentic public corpus is published only into its own catalog directory, offline and
+        # without provider transport, benchmark summaries or hosted vectors.
+        from enterprise import public_corpus
+        if args.command == "publish-public":
+            if RUNTIME.resolve() == DEFAULT_RUNTIME.resolve():
+                cli.error("Set GOVERNED_RAG_CATALOG_RUNTIME to a separate catalog directory for the public corpus.")
+            catalog.initialize()
+            payload = {"publication": public_corpus.publish(catalog)}
+        else:
+            payload = {"plan": public_corpus.plan()}
+        text = json.dumps(payload, ensure_ascii=False, indent=2)
+        if args.output:
+            with args.output.open("x", encoding="utf-8") as file:
+                file.write(text + "\n")
+        else:
+            print(text)
+        return
     if args.command == "rotate":
         output = args.output.resolve()
         if RUNTIME.resolve() not in output.parents or output.suffix != ".token" or output == DATABASE:
             cli.error("Write the token to a new .token file in the private Operation 08 runtime.")
-        with output.open("x", encoding="ascii") as file:
-            file.write(catalog.rotate(args.subject, args.role, args.ttl, research=args.research))
+        Catalog.validate_issuance(args.subject, args.role, args.ttl, args.research)
+        # Prepare, publish exclusively, then activate; a failed delivery changes no identity state.
+        hand_off(catalog, output, lambda deliver: catalog.rotate(
+            args.subject, args.role, args.ttl, research=args.research, deliver=deliver))
         return
     if args.command == "revoke":
         catalog.revoke(args.subject)
