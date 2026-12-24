@@ -36,7 +36,7 @@ Compare each image's immutable image ID, archive hash, SBOM and advisory results
 ssh -N -o ExitOnForwardFailure=yes -L 3030:127.0.0.1:3010 approved-operator@approved-address
 ~~~
 
-Open http://127.0.0.1:3030. Nginx is reachable on VM loopback only. The edge, Next.js and FastAPI share a Docker namespace. Next.js talks to the API on namespace loopback. Nginx bounds bodies, API requests and connections. Compose bounds CPU, memory, process counts and logs. Application tokens are still required inside the tunnel.
+Open http://127.0.0.1:3030. Nginx is reachable on VM loopback only. Only the edge publishes a port. Next.js and FastAPI are on an internal container network without a route out, on which the VM has no address. The identity overlay adds a separate outbound network for FastAPI only. FastAPI does not listen on that network. The systemd service follows the Docker engine: when the engine restarts, also after a crash, it checks the host and starts the release again. To keep the release stopped across that, disable the service. See the [local release guide](../../docs/local-release.md). Next.js talks to the API on that internal network. Nginx bounds bodies, API requests and connections. Compose bounds CPU, memory, process counts and logs. Application tokens are still required inside the tunnel.
 
 ### Private Entra validation
 

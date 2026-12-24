@@ -8,7 +8,7 @@ import sqlite3
 
 from secure_release.state import STATE, catalog_status, lock_state, require_operational, validate_state
 
-SQLITE_SOURCE = "2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76"
+SQLITE_SOURCE = "2026-12-07 14:18:39 c63252be05c68d554991a6c822b67595ea358916c16f2c27d1c611000e56a985"
 
 
 def sqlite_runtime() -> dict:
@@ -28,7 +28,7 @@ def require_sqlite() -> None:
     info = sqlite_runtime()
     if (info["source_id"] != SQLITE_SOURCE or info["version"] != sqlite3.sqlite_version
             or not {"THREADSAFE=1", "DEFAULT_WAL_SYNCHRONOUS=2"}.issubset(info["compile_options"])):
-        raise RuntimeError("Expected patched SQLite 3.54.1 and its release compile options.")
+        raise RuntimeError("Expected patched SQLite 3.55.0 and its release compile options.")
 
 
 def configure() -> None:
@@ -74,7 +74,8 @@ def main() -> None:
                 raise HTTPException(503, "Operational state unavailable.") from None
             return {"status": "ready"}
 
-        uvicorn.run(app, host="127.0.0.1", port=8000, workers=1, interface="asgi3",
+        # compose.yaml gives the name that only the inner network has. An outbound network must not lead to the API.
+        uvicorn.run(app, host=os.environ.get("RAG_API_LISTEN", "127.0.0.1"), port=8000, workers=1, interface="asgi3",
                     http="h11", ws="none", proxy_headers=False, server_header=False,
                     access_log=False, limit_concurrency=32, timeout_keep_alive=5,
                     timeout_graceful_shutdown=30)

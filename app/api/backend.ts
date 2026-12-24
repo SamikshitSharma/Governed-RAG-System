@@ -2,11 +2,13 @@ function backendUrl(path: string): URL {
   const base = new URL(process.env.BACKEND_API_BASE_URL ?? "http://127.0.0.1:8000");
   if (
     !["http:", "https:"].includes(base.protocol) ||
-    !["127.0.0.1", "[::1]", "localhost"].includes(base.hostname) ||
+    // In the release the API is the container named api, on a network that only the release containers share.
+    !(["127.0.0.1", "[::1]", "localhost"].includes(base.hostname) ||
+      (process.env.GOVERNED_RAG_RELEASE === "1" && base.origin === "http://api:8000")) ||
     base.username ||
     base.password
   ) {
-    throw new Error("Expected a loopback backend URL.");
+    throw new Error("Expected a loopback or release backend URL.");
   }
   return new URL(path, base);
 }

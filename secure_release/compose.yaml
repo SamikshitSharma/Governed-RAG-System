@@ -14,25 +14,41 @@ x-service: &service
       max-size: "5m"
       max-file: "3"
 
+# Each container has its own network interface, so Docker can restart any of them at any time and in any order.
+# Only edge is on front, which publishes the port. The interface and the API are only on back: it has no route out,
+# and with an isolated gateway the host has no address on it either, so the way in is through edge. Needs Docker 28.
+networks:
+  front:
+  back:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+
 services:
   edge:
     <<: *service
     image: ${RAG_EDGE_IMAGE:?Set RAG_EDGE_IMAGE to the verified local edge image}
+    networks: [front, back]
+    # Docker answers for the containers that run and passes every other name on. Without this line it asks the outside
+    # name server for ui while the interface is down, and nginx would send requests to whatever address comes back.
+    dns: [127.0.0.1]
     ports:
       - "127.0.0.1:${RAG_UI_PORT:-3010}:8080"
     tmpfs:
       - /tmp:mode=1777,size=16m
-    mem_limit: 64m
+    mem_limit: 32m
     cpus: 0.25
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
 
   api:
     <<: *service
     image: ${RAG_API_IMAGE:?Set RAG_API_IMAGE to the verified local API image}
-    network_mode: service:edge
-    depends_on:
-      edge:
-        condition: service_started
-        restart: true
+    networks:
+      back:
+        aliases: [api-inner]
+    environment:
+      RAG_API_LISTEN: api-inner  # Listen on back only, also when a second network is added.
     volumes:
       - type: bind
         source: ${RAG_STATE_DIR:?Set RAG_STATE_DIR to the mounted release state directory}
@@ -41,20 +57,22 @@ services:
           create_host_path: false
     tmpfs:
       - /tmp:mode=1777,size=16m
-    mem_limit: 768m
+    mem_limit: 320m
     cpus: 1.0
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://api-inner:8000/ready', timeout=3).close()"]
 
   ui:
     <<: *service
     image: ${RAG_UI_IMAGE:?Set RAG_UI_IMAGE to the verified local UI image}
-    network_mode: service:edge
+    networks: [back]
+    dns_opt: ["timeout:1", "attempts:1"]  # A clear 502 at once while the API is down, not after 5 seconds.
     depends_on:
-      edge:
-        condition: service_started
-        restart: true
       api:
         condition: service_healthy
     tmpfs:
       - /tmp:mode=1777,size=32m
-    mem_limit: 640m
+    mem_limit: 192m
     cpus: 0.75
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]

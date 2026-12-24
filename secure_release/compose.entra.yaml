@@ -1,4 +1,8 @@
 # Optional private TLS profile. Merge with compose.yaml after operator approval.
+# Only here the API gets a way out, to reach the identity provider. It does not listen on this network.
+networks:
+  identity:
+
 services:
   edge:
     volumes:
@@ -17,6 +21,7 @@ services:
     healthcheck:
       test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8081/api/health"]
   api:
+    networks: [identity]
     environment:
       RAG_ENTRA_CONFIG: /run/entra
     volumes:

@@ -102,10 +102,10 @@ def research_summary(principal: Authenticated):
     if principal.role not in ROLES:
         raise HTTPException(status_code=403, detail="Research access is restricted.")
     if RELEASE_MODE:
-        from secure_release.state import read_research
+        from secure_release.state import STATE, read_research
 
         try:
-            frozen = read_research(Path("/state"))
+            frozen = read_research(STATE)
             if frozen is None:  # A public-corpus release holds no research results.
                 raise ValueError("Not applicable to this corpus.")
             return CatalogRead(principal, None, frozen)

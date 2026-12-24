@@ -1,12 +1,15 @@
-"""Stage an explicit release build context from the current checkout."""
+"""Stage an explicit release build context from the current checkout. Every file is named, checked and read through guarded_paths."""
 import argparse
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))  # Also usable as a script.
+from secure_release.guarded_paths import check_list, read_file  # noqa: E402
+
 API = (
     "answer_generator.py audit_logger.py authorization.py claim_verification.py config.py decision_gate.py "
     "embeddings.py evidence_governance.py faithfulness_checker.py hosted_generation.py models.py query.py vector_store.py "
@@ -16,8 +19,16 @@ API = (
     "enterprise/retrieval.py enterprise/runtime.py experiments/corpus.py modern_rag/index.py modern_rag/pipeline.py "
     "modern_rag/providers.py modern_rag/runtime.py secure_release/__init__.py secure_release/server.py secure_release/state.py"
 ).split()
-UI = "package.json package-lock.json next.config.mjs next-env.d.ts tsconfig.json postcss.config.js tailwind.config.ts".split()
+# next-env.d.ts is not staged: Next.js writes it itself in every build, and the copy in a checkout changes with the last command run there.
+UI = "package.json package-lock.json next.config.mjs tsconfig.json postcss.config.js tailwind.config.ts".split()
+BINARY = {".woff2", ".webp"}
 UI_SUFFIXES = {".ts", ".tsx", ".css", ".svg", ".woff2", ".txt", ".webp"}
+
+
+def staged_bytes(source: Path) -> bytes:
+    """Return the file as Git stores it: a checkout with Windows line endings must build the same context."""
+    content = read_file(source.parent, source.name)
+    return content if source.suffix in BINARY else content.replace(b"\r\n", b"\n")
 
 
 def main():
@@ -39,14 +50,14 @@ def main():
         mappings.append(("secure_release/Dockerfile." + name, "Dockerfile"))
         staged = target / name
         records = {}
+        check_list(original for original, _ in mappings)
         for original, destination in mappings:
             source = ROOT / original
-            if source.resolve() != source or not source.is_file():
-                raise RuntimeError(f"Expected regular checkout file {original}.")
-            content = source.read_bytes()
+            read_file(ROOT, original)  # Refuses links anywhere on the way from the checkout root.
+            content = staged_bytes(source)
             output = staged / destination
             output.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, output)
+            output.write_bytes(content)
             records[destination] = hashlib.sha256(content).hexdigest()
         receipts[name] = records
     (target / "context-sha256.json").write_text(json.dumps(receipts, indent=2) + "\n", encoding="utf-8")
