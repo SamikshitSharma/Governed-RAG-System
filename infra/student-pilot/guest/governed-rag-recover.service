@@ -1,0 +1,8 @@
+[Unit]
+Description=Start Governed RAG again after a failed start
+After=governed-rag-private-pilot.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/governed-rag/governed-rag-recover.sh
+TimeoutStartSec=960

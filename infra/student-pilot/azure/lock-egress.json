@@ -1,0 +1,58 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "comment": "The three rules of infra/private-pilot/lock-identity-egress.bicep. tests/test_student_pilot.py compares the two files."
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/networkSecurityGroups/securityRules",
+      "apiVersion": "2024-05-01",
+      "name": "grag-pilot-nsg/entra-authority-https",
+      "properties": {
+        "direction": "Outbound",
+        "priority": 100,
+        "access": "Allow",
+        "protocol": "Tcp",
+        "sourceAddressPrefix": "*",
+        "sourcePortRange": "*",
+        "destinationAddressPrefix": "AzureActiveDirectory",
+        "destinationPortRange": "443"
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkSecurityGroups/securityRules",
+      "apiVersion": "2024-05-01",
+      "name": "grag-pilot-nsg/deny-platform-metadata",
+      "properties": {
+        "direction": "Outbound",
+        "priority": 120,
+        "access": "Deny",
+        "protocol": "*",
+        "sourceAddressPrefix": "*",
+        "sourcePortRange": "*",
+        "destinationAddressPrefix": "AzurePlatformIMDS",
+        "destinationPortRange": "*"
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkSecurityGroups/securityRules",
+      "apiVersion": "2024-05-01",
+      "name": "grag-pilot-nsg/deny-other-egress",
+      "properties": {
+        "direction": "Outbound",
+        "priority": 200,
+        "access": "Deny",
+        "protocol": "*",
+        "sourceAddressPrefix": "*",
+        "sourcePortRange": "*",
+        "destinationAddressPrefix": "*",
+        "destinationPortRange": "*"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkSecurityGroups/securityRules','grag-pilot-nsg','entra-authority-https')]",
+        "[resourceId('Microsoft.Network/networkSecurityGroups/securityRules','grag-pilot-nsg','deny-platform-metadata')]"
+      ]
+    }
+  ]
+}

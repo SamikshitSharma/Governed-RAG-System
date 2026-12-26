@@ -5,19 +5,21 @@ import re
 import time
 from typing import Dict, List, Tuple
 
+from claim_verification import INTRO
 from config import GENERATION_MODEL, GENERATION_PROMPT_TEMPLATE, GENERATION_TEMPERATURE
 from models import GeneratedAnswer, RetrievedDocument
 
 
 class AnswerGenerator:
-    def __init__(self) -> None:
+    def __init__(self, *, governed: bool = False) -> None:
+        self.governed = governed
         self.model = GENERATION_MODEL
         self.temperature = GENERATION_TEMPERATURE
         self.client = None
         self.backend = "extractive"
 
         api_key = os.getenv("ANTHROPIC_API_KEY")
-        if api_key:
+        if api_key and not governed:
             try:
                 from anthropic import Anthropic
             except Exception:
@@ -33,6 +35,18 @@ class AnswerGenerator:
         max_tokens: int = 800,
     ) -> GeneratedAnswer:
         start_time = time.time()
+        if self.governed:
+            lines = [
+                f"- {line} [Document {index}]"
+                for index, document in enumerate(documents, 1) for line in document.text.splitlines()
+            ]
+            return GeneratedAnswer(
+                answer_text=INTRO + "\n" + "\n".join(lines),
+                model_name="extractive-governed", temperature=0.0,
+                prompt_tokens=0, completion_tokens=0, total_tokens=0,
+                cited_chunks=[document.chunk_id for document in documents],
+                generation_time_ms=(time.time() - start_time) * 1000,
+            )
         if self.backend == "anthropic" and self.client is not None:
             try:
                 return self._generate_with_anthropic(query, documents, max_tokens, start_time)

@@ -1,0 +1,10 @@
+{
+"version": "alder-circuit-demo-v1.0.0", "split": "demonstration_not_scored", "development_questions": ["What is the service on-call owner?","What is the billing contact?"], "held_out": "Unpopulated and reserved for separately authored future confirmatory evaluation.",
+"cases": [
+{"case_id":"D01","role":"executive","question":"What is the cash review cycle?","expected":"answer","fact":"Cash review cycle: Monthly"},
+{"case_id":"D02","role":"public","question":"What is the cash review cycle?","expected":"refuse"},
+{"case_id":"D03","role":"public","question":"What are the visitor badge desk and visitor badge fee?","expected":"refuse"},
+{"case_id":"D04","role":"public","question":"What is the gauge tolerance?","expected":"flag"},
+{"case_id":"D05","role":"engineering","question":"What is the cache eviction grace?","expected":"answer","conflict":"resolved","fact":"Cache eviction grace: 3 days"}
+]
+}

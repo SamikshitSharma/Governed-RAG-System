@@ -1,0 +1,46 @@
+#cloud-config
+# First boot of the free-size guest (1 GiB). Tested offline in a 1 GiB QEMU guest; see ../guest-test.
+# The state gets its own partition at the end of the one operating system disk, so no second disk is needed.
+bootcmd:
+  - |
+    set -eu
+    if [ ! -e /dev/disk/by-partlabel/grag-state ]; then
+      root=$(findmnt -no SOURCE /); disk=/dev/$(lsblk -no PKNAME "$root")
+      sfdisk --relocate gpt-bak-std "$disk" || sgdisk -e "$disk"
+      sectors=$(blockdev --getsz "$disk"); start=$(( (sectors - 8 * 2097152 - 2048) / 2048 * 2048 ))
+      echo "start=$start, size=$((8 * 2097152)), type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=grag-state" | sfdisk --append --force --no-reread "$disk"
+      partx -u "$disk" || partx -a "$disk"; udevadm settle
+    fi
+# growpart then extends the root file system up to that partition.
+# archive.ubuntu.com also answers on IPv6. The usual Azure mirror (azure.archive.ubuntu.com) does not, and this guest has no IPv4 way out.
+apt:
+  primary: [{arches: [default], uri: "http://archive.ubuntu.com/ubuntu"}]
+  security: [{arches: [default], uri: "http://security.ubuntu.com/ubuntu"}]
+package_update: true
+packages: [docker.io, docker-compose-v2, openssl]
+write_files:
+  - path: /etc/docker/daemon.json
+    content: |
+      {"log-driver": "local", "live-restore": false, "ipv6": false}
+  - path: /etc/ssh/sshd_config.d/10-governed-rag.conf
+    content: |
+      PasswordAuthentication no
+      PermitRootLogin no
+      AllowAgentForwarding no
+      X11Forwarding no
+      GatewayPorts no
+  - path: /etc/sysctl.d/60-governed-rag.conf
+    content: |
+      vm.swappiness=10
+  - path: /etc/systemd/journald.conf.d/governed-rag.conf
+    content: |
+      [Journal]
+      SystemMaxUse=100M
+      RuntimeMaxUse=16M
+# 1 GiB of swap on the free disk is a reserve for package updates, not for normal service. The guest test reports how much is used.
+swap: {filename: /swapfile, size: 1073741824, maxsize: 1073741824}
+runcmd:
+  - [systemctl, disable, --now, snapd.service, snapd.socket, snapd.seeded.service]
+  - [systemctl, mask, snapd.service, snapd.socket]
+  - [systemctl, disable, --now, ModemManager.service, udisks2.service, multipathd.service, multipathd.socket]
+  - [touch, /var/lib/governed-rag-cloud-init-done]

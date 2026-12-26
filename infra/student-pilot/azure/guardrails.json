@@ -1,0 +1,206 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "16094627009305723709"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "centralindia",
+      "allowedValues": [
+        "centralindia",
+        "uaenorth",
+        "koreacentral",
+        "eastasia",
+        "austriaeast"
+      ]
+    },
+    "groupName": {
+      "type": "string",
+      "defaultValue": "rg-governed-rag-pilot"
+    },
+    "deleteByUtc": {
+      "type": "string",
+      "minLength": 10,
+      "metadata": {
+        "description": "Date after which the whole group must be deleted, YYYY-MM-DD."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/resourceGroups",
+      "apiVersion": "2024-03-01",
+      "name": "[parameters('groupName')]",
+      "location": "[parameters('location')]",
+      "tags": {
+        "workload": "governed-rag-private-pilot",
+        "deleteByUtc": "[parameters('deleteByUtc')]"
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/policyDefinitions",
+      "apiVersion": "2023-04-01",
+      "name": "governed-rag-free-shape",
+      "properties": {
+        "displayName": "Governed RAG pilot: no public IPv4 address and no extra data disk",
+        "policyType": "Custom",
+        "mode": "All",
+        "policyRule": {
+          "if": {
+            "anyOf": [
+              {
+                "allOf": [
+                  {
+                    "field": "type",
+                    "equals": "Microsoft.Network/publicIPAddresses"
+                  },
+                  {
+                    "field": "Microsoft.Network/publicIPAddresses/publicIPAddressVersion",
+                    "notEquals": "IPv6"
+                  }
+                ]
+              },
+              {
+                "allOf": [
+                  {
+                    "field": "type",
+                    "equals": "Microsoft.Compute/virtualMachines"
+                  },
+                  {
+                    "count": {
+                      "field": "Microsoft.Compute/virtualMachines/storageProfile.dataDisks[*]"
+                    },
+                    "greater": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "then": {
+            "effect": "deny"
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "governed-rag-guardrails",
+      "resourceGroup": "[parameters('groupName')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "freeShapeId": {
+            "value": "[subscriptionResourceId('Microsoft.Authorization/policyDefinitions', 'governed-rag-free-shape')]"
+          },
+          "location": {
+            "value": "[parameters('location')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "17169112987367973996"
+            }
+          },
+          "parameters": {
+            "freeShapeId": {
+              "type": "string"
+            },
+            "location": {
+              "type": "string"
+            }
+          },
+          "variables": {
+            "builtIn": "/providers/Microsoft.Authorization/policyDefinitions",
+            "rules": [
+              {
+                "name": "grag-vm-size",
+                "id": "[format('{0}/cccc23c7-8427-4f53-ad12-b6a63eb452b3', variables('builtIn'))]",
+                "text": "Only the free-eligible size",
+                "parameters": {
+                  "listOfAllowedSKUs": {
+                    "value": [
+                      "Standard_B2ats_v2"
+                    ]
+                  }
+                }
+              },
+              {
+                "name": "grag-region",
+                "id": "[format('{0}/e56962a6-4747-49cd-b67b-bf8b01975c4c', variables('builtIn'))]",
+                "text": "Only the chosen region",
+                "parameters": {
+                  "listOfAllowedLocations": {
+                    "value": [
+                      "[parameters('location')]"
+                    ]
+                  }
+                }
+              },
+              {
+                "name": "grag-types",
+                "id": "[format('{0}/a08ec900-254a-4555-9bf5-e42af04b5c5c', variables('builtIn'))]",
+                "text": "Only the resource types that the pilot needs",
+                "parameters": {
+                  "listOfResourceTypesAllowed": {
+                    "value": [
+                      "Microsoft.Compute/virtualMachines",
+                      "Microsoft.Compute/disks",
+                      "Microsoft.Network/networkInterfaces",
+                      "Microsoft.Network/networkSecurityGroups",
+                      "Microsoft.Network/publicIPAddresses",
+                      "Microsoft.Network/virtualNetworks",
+                      "Microsoft.Network/networkWatchers",
+                      "Microsoft.DevTestLab/schedules"
+                    ]
+                  }
+                }
+              },
+              {
+                "name": "grag-free-shape",
+                "id": "[parameters('freeShapeId')]",
+                "text": "No public IPv4 address and no extra data disk",
+                "parameters": {}
+              }
+            ]
+          },
+          "resources": [
+            {
+              "copy": {
+                "name": "assignments",
+                "count": "[length(variables('rules'))]"
+              },
+              "type": "Microsoft.Authorization/policyAssignments",
+              "apiVersion": "2023-04-01",
+              "name": "[variables('rules')[copyIndex()].name]",
+              "properties": {
+                "displayName": "[format('Governed RAG pilot: {0}', variables('rules')[copyIndex()].text)]",
+                "policyDefinitionId": "[variables('rules')[copyIndex()].id]",
+                "parameters": "[variables('rules')[copyIndex()].parameters]",
+                "enforcementMode": "Default"
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[subscriptionResourceId('Microsoft.Authorization/policyDefinitions', 'governed-rag-free-shape')]",
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('groupName'))]"
+      ]
+    }
+  ]
+}

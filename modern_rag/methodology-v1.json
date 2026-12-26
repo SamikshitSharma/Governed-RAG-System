@@ -1,0 +1,26 @@
+{
+  "version": "op07-engineering-v1",
+  "historical_experiment_unchanged": "experiments/pipeline.py and frozen Operation 04 evidence",
+  "baseline_ladder": {
+    "B0": "Offline conventional retrieval and generation on synthetic content only",
+    "B1": "B0 with policy-scoped retrieval and deterministic context enforcement",
+    "B2": "B1 with evidence coverage, validity and contradiction governance; generator output must be measured without B3 verification",
+    "B3": "B2 with claim/citation verification, one bounded repair and trusted release"
+  },
+  "future_matching": {
+    "embedding_model": "text-embedding-3-small",
+    "dimension": 1536,
+    "index": "exact-cosine-sqlite",
+    "lexical": "authority-scoped BM25",
+    "fusion": "reciprocal rank fusion, constant 30",
+    "per_retriever_candidate_limit": 12,
+    "primary_limit": 6,
+    "expanded_context_limit": 10,
+    "generator": "gpt-5.4-mini-2026-03-17",
+    "verifier": "claude-haiku-5-5",
+    "prompt_version": "op07-grounded-claims-v1",
+    "corpus_sha256": "88f57ed07551d75bce0fa46fa2e049471571567fc329a83e1e28b149cffd38da",
+    "expected_differences": ["authorized retrieval scope", "B2/B3 evidence selection and context expansion", "B3 release verification and repair"]
+  },
+  "executed_in_operation_07": "Engineering smoke cases only; no matched full experiment"
+}

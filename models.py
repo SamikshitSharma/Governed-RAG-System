@@ -15,6 +15,7 @@ class DataModel:
 class DecisionType(str, Enum):
     ANSWER = "answer"
     REFUSE = "refuse"
+    FLAG = "flag"
     ANSWER_WITH_WARNING = "answer_with_warning"
 
 
@@ -159,11 +160,11 @@ class RetrievalResult(DataModel):
 @dataclass
 class GovernanceDecision(DataModel):
     decision: DecisionType
-    confidence_score: float
-    risk_level: RiskLevel
-    risk_score: float
-    meets_similarity_threshold: bool
-    meets_confidence_threshold: bool
+    confidence_score: float | None
+    risk_level: RiskLevel | None
+    risk_score: float | None
+    meets_similarity_threshold: bool | None
+    meets_confidence_threshold: bool | None
     has_sufficient_documents: bool
     has_access_permission: bool
     refusal_reason: Optional[RefusalReason] = None
@@ -227,12 +228,26 @@ class RAGResponse(DataModel):
     evaluation_result: Optional[EvaluationResult] = None
     total_latency_ms: float = 0.0
     cost_usd: float = 0.0
-    trust_score: float = 0.0
-    faithfulness_score: float = 0.0
+    # None means not measured (for example, the unscored hybrid path or a response that was never
+    # generated). A measured zero stays 0.0. Neither value controls release.
+    trust_score: Optional[float] = None
+    faithfulness_score: Optional[float] = None
     source_traces: List[Dict[str, Any]] = field(default_factory=list)
     pipeline_stages: Dict[str, Any] = field(default_factory=dict)
+    release_reason: str | None = None
     query_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     timestamp: datetime = field(default_factory=datetime.utcnow)
+
+    @property
+    def reason_code(self) -> str:
+        if self.release_reason:
+            return self.release_reason
+        if self.final_decision == DecisionType.REFUSE:
+            reason = self.governance_decision.refusal_reason
+            return reason.value if reason else "insufficient_context"
+        if self.final_decision == DecisionType.ANSWER_WITH_WARNING:
+            return "elevated_risk"
+        return "grounded_answer"
 
 
 @dataclass

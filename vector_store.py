@@ -7,6 +7,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List
 
+from authorization import display_name, permits_stored
 from config import (
     BASE_DIR,
     COLLECTION_NAME,
@@ -78,8 +79,6 @@ class VectorStore:
         query_embedding = self.embedder.generate_embedding(query)
         allowed_authorities = set(get_allowed_authorities(user_role))
         authority_filter = {"authority": {"$in": sorted(allowed_authorities)}}
-
-        total_candidates = self.collection.count()
         candidate_rows = []
         seen_ids = set()
 
@@ -89,7 +88,7 @@ class VectorStore:
             where=authority_filter,
             include=["documents", "metadatas", "distances"],
         )
-        self._append_candidate_rows(candidate_rows, seen_ids, query, raw)
+        self._append_candidate_rows(candidate_rows, seen_ids, query, user_role, raw)
 
         # Query each allowed authority as well so a large authorized corpus cannot
         # crowd out a smaller but more relevant authorized corpus.
@@ -100,7 +99,7 @@ class VectorStore:
                 where={"authority": authority},
                 include=["documents", "metadatas", "distances"],
             )
-            self._append_candidate_rows(candidate_rows, seen_ids, query, raw)
+            self._append_candidate_rows(candidate_rows, seen_ids, query, user_role, raw)
         candidate_rows.sort(key=lambda row: row["similarity"], reverse=True)
         candidate_rows = candidate_rows[: max(top_k * 5, top_k)]
 
@@ -143,7 +142,7 @@ class VectorStore:
             query=query,
             user_role=user_role,
             documents=documents,
-            total_candidates=total_candidates,
+            total_candidates=filtered_count,
             filtered_count=filtered_count,
             retrieved_count=len(documents),
             avg_similarity=avg_similarity,
@@ -169,11 +168,56 @@ class VectorStore:
             counts[str(metadata.get("authority") or "public")] += 1
         return dict(counts)
 
+    def evidence_context(self, documents: list[RetrievedDocument], role: str) -> list[RetrievedDocument]:
+        """Fetch only the header and adjacent chunks of authorized retrieval hits."""
+        positions: dict[str, set[int]] = {}
+        for document in documents:
+            index = document.metadata.chunk_index
+            positions.setdefault(document.metadata.doc_id, set()).update((0, max(0, index - 1), index + 1))
+
+        context = {document.chunk_id: document for document in documents}
+        for doc_id, indices in positions.items():
+            result = self.collection.get(
+                where={"$and": [
+                    {"doc_id": doc_id},
+                    {"chunk_index": {"$in": sorted(indices)}},
+                    {"authority": {"$in": sorted(get_allowed_authorities(role))}},
+                ]},
+                include=["documents", "metadatas"],
+            )
+            for chunk_id, text, metadata in zip(result["ids"], result["documents"], result["metadatas"]):
+                if chunk_id in context or not permits_stored(role, chunk_id, metadata):
+                    continue
+                if metadata["doc_id"] != doc_id or metadata.get("chunk_index") not in indices:
+                    continue
+                try:
+                    parsed = self._deserialize_metadata(metadata)
+                except (ValueError, TypeError, OverflowError):
+                    continue
+                context[chunk_id] = RetrievedDocument(chunk_id, text, 0.0, parsed)
+        return list(context.values())
+
+    def authorized_inventory(self, role: str) -> tuple[list[str], int]:
+        result = self.collection.get(
+            where={"authority": {"$in": sorted(get_allowed_authorities(role))}},
+            include=["metadatas"],
+        )
+        names = set()
+        count = 0
+        for chunk_id, metadata in zip(result["ids"], result["metadatas"] or []):
+            if permits_stored(role, chunk_id, metadata):
+                count += 1
+                name = metadata.get("source_file")
+                if isinstance(name, str) and name:
+                    names.add(display_name(name))
+        return sorted(names), count
+
     def _append_candidate_rows(
         self,
         candidate_rows: List[Dict[str, Any]],
         seen_ids: set[str],
         query: str,
+        role: str,
         raw: Dict[str, Any],
     ) -> None:
         for document, metadata, distance, chunk_id in zip(
@@ -182,10 +226,13 @@ class VectorStore:
             raw.get("distances", [[]])[0],
             raw.get("ids", [[]])[0],
         ):
-            if chunk_id in seen_ids:
+            if chunk_id in seen_ids or not permits_stored(role, chunk_id, metadata):
                 continue
-            seen_ids.add(str(chunk_id))
-            meta = self._deserialize_metadata(metadata or {})
+            try:
+                meta = self._deserialize_metadata(metadata)
+            except (ValueError, TypeError, OverflowError):
+                continue
+            seen_ids.add(chunk_id)
             base_similarity = max(0.0, 1.0 - float(distance))
             candidate_rows.append(
                 {

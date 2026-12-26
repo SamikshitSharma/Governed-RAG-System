@@ -1,0 +1,56 @@
+FROM docker.io/library/python:3.11-trixie@sha256:451ded09f0f625f8e484ce55d0652460361878e613687bd20609d83e1f3d888e AS build
+WORKDIR /build
+ADD --checksum=sha256:c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782 https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip /build/sqlite.zip
+RUN python -m zipfile -e sqlite.zip . \
+    && mkdir -p /opt/sqlite/lib \
+    && gcc -O2 -shared -fPIC -DSQLITE_THREADSAFE=1 -DSQLITE_ENABLE_COLUMN_METADATA \
+      -DSQLITE_DEFAULT_WAL_SYNCHRONOUS=2 -Wl,-soname,libsqlite3.so.0 -Wl,-z,relro,-z,now \
+      -o /opt/sqlite/lib/libsqlite3.so.0 sqlite-amalgamation-3550000/sqlite3.c -lm -ldl -pthread
+COPY requirements.lock ./
+RUN python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes \
+      --only-binary=:all: --prefix=/opt/pinned -r requirements.lock
+
+FROM docker.io/library/python:3.11-slim-trixie@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS runtime
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LD_LIBRARY_PATH=/opt/sqlite/lib \
+    GOVERNED_RAG_RELEASE=1 GOVERNED_RAG_PROFILE=operation08 EMBEDDING_BACKEND=local
+WORKDIR /app
+COPY --from=build /opt/sqlite/lib /opt/sqlite/lib
+COPY --from=build /opt/pinned/lib/ /usr/local/lib/
+COPY app/ /app/
+RUN python -m pip check && python -c "from secure_release.server import require_sqlite; require_sqlite()" \
+    && python -m pip uninstall -y pip setuptools wheel packaging \
+    && python -c "from api.main import app; import importlib.util; assert all(importlib.util.find_spec(name) is None for name in ('pip', 'setuptools', 'wheel', 'packaging'))"
+# Keep only the Debian packages that Python and the API load. Everything else goes: the shell utilities, the package
+# manager and the libraries whose advisories Debian has left open. Pass 1 needs the tools that pass 2 removes. dpkg
+# cannot purge itself, so pass 2 uses --remove. The pinned base already carries the trixie-security updates.
+# CP1255 and CP1258 are the two character converters named by CVE-2026-146838, which trixie has not fixed.
+# Python 3.11.18 bundles Expat 2.9.0, which has open advisories, and pip and setuptools wheels for ensurepip. The API
+# reads no XML, installs nothing and packs no archives, so the modules for Expat, bzip2 and LZMA and those wheels go as well.
+# Nothing in the image links to libstdc++, and nothing starts a shell, so both go with their open advisories. The remaining
+# package scripts still need a shell while they run: a copy stands in for it, and Python deletes that copy last.
+RUN set -eu; \
+    keep='base-files|base-passwd|ca-certificates|gcc-14-base|libc-bin|libc6|libcrypt1|libdb5.3t64|libffi8|libgcc-s1|libgdbm6t64|libssl3t64|libzstd1|netbase|tzdata|zlib1g'; \
+    tools='coreutils|dash|debconf|dpkg|grep|libacl1|libattr1|libcap2|libgmp10|libmd0|libpcre2-8-0|libselinux1|perl-base|sed|tar'; \
+    dpkg --purge --force-all libstdc++6; \
+    dpkg --purge --force-all $(dpkg-query -W -f '${Package}\n' | grep -vxE "$keep|$tools"); \
+    dpkg --purge --force-all tar debconf perl-base; \
+    rm -rf /var/lib/apt /var/cache/apt /var/cache/debconf /etc/apt; \
+    rm /usr/lib/x86_64-linux-gnu/gconv/CP1255.so /usr/lib/x86_64-linux-gnu/gconv/CP1258.so; \
+    rm -r /usr/local/lib/python3.11/ensurepip; \
+    rm /usr/local/lib/python3.11/lib-dynload/pyexpat.*.so /usr/local/lib/python3.11/lib-dynload/_elementtree.*.so \
+        /usr/local/lib/python3.11/lib-dynload/_bz2.*.so /usr/local/lib/python3.11/lib-dynload/_lzma.*.so; \
+    cp /usr/bin/dash /tmp/sh; rm /var/lib/dpkg/info/dash.postrm; dpkg --purge --force-all dash; cp /tmp/sh /usr/bin/sh; \
+    dpkg --remove --force-all sed grep coreutils libselinux1 libpcre2-8-0 libcap2 libgmp10 libattr1 libacl1 libmd0 dpkg; \
+    python -c "from secure_release.server import require_sqlite; require_sqlite(); import api.main, ssl, cryptography.hazmat.bindings._rust, os; os.remove('/usr/bin/sh'); os.remove('/tmp/sh')"
+
+# Flatten into a single clean runtime layer so purged packages and removed modules do not persist in lower archive layers.
+FROM scratch
+ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    LANG=C.UTF-8 PYTHON_VERSION=3.11.18 \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LD_LIBRARY_PATH=/opt/sqlite/lib \
+    GOVERNED_RAG_RELEASE=1 GOVERNED_RAG_PROFILE=operation08 EMBEDDING_BACKEND=local
+WORKDIR /app
+COPY --from=runtime / /
+USER 10001:10001
+HEALTHCHECK --interval=15s --timeout=4s --start-period=30s CMD ["python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/ready', timeout=3).close()"]
+ENTRYPOINT ["python", "-m", "secure_release.server"]

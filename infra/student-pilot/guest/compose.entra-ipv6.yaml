@@ -1,0 +1,9 @@
+# Only with Microsoft sign-in on the free-size guest. That machine has no way out over IPv4, and Docker networks are IPv4 only by default,
+# so the API could not reach login.microsoftonline.com. This gives the API's outbound network a private IPv6 range that Docker translates.
+# No IPv4 here: the API would try each of Microsoft's eight IPv4 addresses for 3 seconds before IPv6, and it gives a request only 6 seconds.
+networks:
+  identity:
+    enable_ipv4: false
+    enable_ipv6: true
+    ipam:
+      config: [{subnet: "fd71:6a3c:9e11::/64"}]

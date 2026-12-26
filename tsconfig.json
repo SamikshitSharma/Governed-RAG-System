@@ -29,10 +29,15 @@
     }
   },
   "include": [
-    "next-env.d.ts",
     "**/*.ts",
     "**/*.tsx",
-    ".next/types/**/*.ts"
+    ".next-operation08/types/**/*.ts",
+    ".next-operation09/types/**/*.ts",
+    ".next-operation09d/types/**/*.ts",
+    ".next-operation10a/types/**/*.ts",
+    ".next/types/**/*.ts",
+    "next-env.d.ts",
+    ".next-public-corpus/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

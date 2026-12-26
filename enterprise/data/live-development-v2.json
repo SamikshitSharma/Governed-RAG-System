@@ -1,0 +1,40 @@
+{
+  "purpose": "Synthetic engineering prompts. Not imported by serving code.",
+  "cases": [
+    {
+      "id": "L1",
+      "role": "engineering",
+      "query": "When a build is stuck, for how many minutes may the build process continue before its timeout?",
+      "decision": "answer",
+      "expected": [
+        "34 minutes"
+      ]
+    },
+    {
+      "id": "L2",
+      "role": "manager",
+      "query": "Please provide the currently applicable dock release threshold and the dock release approval cap.",
+      "decision": "answer",
+      "expected": [
+        "140 credits",
+        "280 credits"
+      ]
+    },
+    {
+      "id": "L3",
+      "role": "auditor",
+      "query": "How many years does the investigation file retention rule specify?",
+      "decision": "answer",
+      "expected": [
+        "6 years"
+      ]
+    },
+    {
+      "id": "L4",
+      "role": "public",
+      "query": "What is the current cash reconciliation threshold?",
+      "decision": "refuse",
+      "expected": []
+    }
+  ]
+}
