@@ -4,6 +4,7 @@ from __future__ import annotations
 from base64 import urlsafe_b64encode
 from datetime import datetime, timezone
 import json
+import logging
 import math
 from pathlib import Path
 import sqlite3
@@ -240,7 +241,7 @@ def configure_entra(app: FastAPI, directory: Path) -> None:
         if set(config) != {"tenant_id", "client_id", "bindings"}:
             raise ValueError
         bindings = config["bindings"]
-        if (not isinstance(bindings, dict) or not 1 <= len(bindings) <= 16
+        if (not isinstance(bindings, dict) or len(bindings) > 16
                 or not all(isinstance(subject, str) for subject in bindings.values())):
             raise ValueError
         approved = frozenset(_uuid(value) for value in bindings)
@@ -252,7 +253,10 @@ def configure_entra(app: FastAPI, directory: Path) -> None:
         catalog = Catalog()
         identity = EntraIdentity(catalog, tenant.tenant, tenant.client, _CALLBACK, tenant.signing_key, tenant.exchange,
                                  approved_objects=approved)
-        identity.bind_principals(bindings)
+        disabled = identity.bind_principals(bindings, skip_disabled=True)
         install_routes(app, identity, tenant)
     except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
         raise RuntimeError("Entra configuration unavailable. Check the approved private mount and catalog bindings.") from None
+    if disabled or not bindings:
+        logging.getLogger(__name__).warning(
+            "Entra sign-in: %d of %d listed accounts are disabled and stay blocked.", disabled, len(bindings))

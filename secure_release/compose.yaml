@@ -24,6 +24,9 @@ networks:
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
 
+# start_period is as long as the service lets a start take (--wait-timeout in governed-rag-private-pilot.service). With the 30 seconds of
+# the images Docker gave up on a slow but good start before that limit. A check that passes ends the period early, so a fault after the
+# start is still noticed after three failed checks. A release that never answers still fails, at the limit of the service.
 services:
   edge:
     <<: *service
@@ -40,6 +43,7 @@ services:
     cpus: 0.25
     healthcheck:
       test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      start_period: 150s
 
   api:
     <<: *service
@@ -61,6 +65,7 @@ services:
     cpus: 1.0
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://api-inner:8000/ready', timeout=3).close()"]
+      start_period: 150s
 
   ui:
     <<: *service
@@ -76,3 +81,4 @@ services:
     cpus: 0.75
     healthcheck:
       test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      start_period: 150s

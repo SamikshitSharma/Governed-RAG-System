@@ -18,7 +18,7 @@ import httpx
 try:
     import jwt
     from cryptography import x509
-    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
 except ModuleNotFoundError as error:
     if error.name not in {"jwt", "cryptography"}:
@@ -28,7 +28,7 @@ except ModuleNotFoundError as error:
 from api.auth import ENTRA_ORIGIN, SESSION_COOKIE, Authenticated
 from enterprise.catalog import Catalog
 from enterprise.entra_identity import EntraIdentity, IdentityRejected
-from enterprise.entra_web import MicrosoftTenant, install_routes
+from enterprise.entra_web import MicrosoftTenant, configure_entra, install_routes
 
 
 TENANT = str(UUID(int=1))
@@ -57,6 +57,7 @@ class EntraWebTests(TestCase):
         self.calls = []
         self.nonce = ""
         self.challenge = ""
+        self.oid = OBJECT
         self.key, self.kid = self.signing_key, "fixture"
         self.metadata_override = {}
         self.jwks_override = None
@@ -75,6 +76,10 @@ class EntraWebTests(TestCase):
         stack.enter_context(patch.dict("os.environ", {"GOVERNED_RAG_PROFILE": "operation08"}))
         self.identity = EntraIdentity(catalog, TENANT, CLIENT, CALLBACK, self.tenant.signing_key, self.tenant.exchange)
         self.identity.bind_principal(OBJECT, SUBJECT)
+        self.client = stack.enter_context(TestClient(self.build_app(), base_url=ENTRA_ORIGIN, headers=EDGE))
+        self.stack = stack
+
+    def build_app(self, install=None):
         app = FastAPI()
 
         @app.middleware("http")
@@ -92,8 +97,11 @@ class EntraWebTests(TestCase):
         def protected(principal: Authenticated):
             return {"subject": principal.subject}
 
-        install_routes(app, self.identity, self.tenant)
-        self.client = stack.enter_context(TestClient(app, base_url=ENTRA_ORIGIN, headers=EDGE))
+        if install is None:
+            install_routes(app, self.identity, self.tenant)
+        else:
+            install(app)
+        return app
 
     def mock_sign_in(self, request):
         url = str(request.url)
@@ -126,7 +134,7 @@ class EntraWebTests(TestCase):
             claims = jwt.decode(assertion, self.client_key.public_key(), algorithms=["PS256"], audience=self.tenant.token)
             self.assertEqual((claims["sub"], claims["iss"], claims["exp"] - claims["iat"]), (CLIENT, CLIENT, 120))
             now = int(time.time())
-            signed = jwt.encode({"iss": self.tenant.issuer, "aud": CLIENT, "tid": TENANT, "oid": OBJECT,
+            signed = jwt.encode({"iss": self.tenant.issuer, "aud": CLIENT, "tid": TENANT, "oid": self.oid,
                                  "sub": "fixture", "ver": "2.0", "iat": now, "nbf": now, "exp": now + 60,
                                  "nonce": self.nonce, "roles": ["admin"]},
                                 self.key, algorithm="RS256", headers={"kid": self.kid})
@@ -212,3 +220,82 @@ class EntraWebTests(TestCase):
         with patch("enterprise.entra_web.time.monotonic", return_value=self.tenant._expires + 1):
             with self.assertRaises(IdentityRejected):
                 self.tenant.signing_key("rotated")
+
+    def restart(self, bindings):
+        """Start the API again as the release does: from the mounted files, on the same catalog."""
+        directory = Path(self.stack.enter_context(TemporaryDirectory()))
+        (directory / "config.json").write_text(
+            json.dumps({"tenant_id": TENANT, "client_id": CLIENT, "bindings": bindings}), encoding="utf-8")
+        (directory / "client-cert.pem").write_bytes(self.cert.public_bytes(serialization.Encoding.PEM))
+        (directory / "client-key.pem").write_bytes(self.client_key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        with patch("enterprise.entra_web.MicrosoftTenant", return_value=self.tenant):
+            app = self.build_app(lambda target: configure_entra(target, directory))
+        self.client = self.stack.enter_context(TestClient(app, base_url=ENTRA_ORIGIN, headers=EDGE))
+
+    def signed_in(self):
+        self.client.cookies.clear()
+        return self.complete(self.start()).headers["location"] == "/?signin=complete"
+
+    def test_restart_after_a_revoked_account_starts_and_keeps_only_that_account_out(self):
+        other, subject = str(UUID(int=4)), "op08-tenant-second"
+        self.catalog.rotate(subject, "manager")
+        both = {OBJECT: SUBJECT, other: subject}
+        self.restart(both)
+        self.assertTrue(self.signed_in())
+        old_session = {"Authorization": "Bearer " + self.client.cookies.get(SESSION_COOKIE)}
+        self.catalog.revoke(SUBJECT)
+        for name, bindings in (("still listed", both), ("taken off the list", {other: subject})):
+            with self.subTest(name):
+                if name == "still listed":
+                    with self.assertLogs("enterprise.entra_web", "WARNING") as logs:
+                        self.restart(bindings)
+                    self.assertNotRegex(" ".join(logs.output), f"{OBJECT}|{SUBJECT}|{TENANT}")
+                else:
+                    self.restart(bindings)
+                self.oid = OBJECT
+                self.assertFalse(self.signed_in())
+                self.assertEqual(self.client.get("/session", headers=old_session).status_code, 401)
+                self.oid = other
+                self.assertTrue(self.signed_in(), "An account that is still approved must keep working.")
+        # Reinstatement opens the catalog account again, but not the sign-in of an account that is off the list.
+        self.catalog.reinstate(SUBJECT, "public", basis="administrative-disable",
+                               authorization="OWNER-APPROVAL-FIXTURE-001", rationale="Synthetic owner-approved fixture")
+        self.oid = OBJECT
+        self.assertFalse(self.signed_in())
+        self.restart(both)
+        self.assertTrue(self.signed_in())
+
+    def test_restart_with_the_only_account_revoked_or_removed_admits_nobody(self):
+        self.catalog.revoke(SUBJECT)
+        for bindings in ({OBJECT: SUBJECT}, {}):
+            with self.subTest(bindings=len(bindings)):
+                with self.assertLogs("enterprise.entra_web", "WARNING"):
+                    self.restart(bindings)
+                self.assertFalse(self.signed_in())
+                with self.catalog.transaction() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM mutations WHERE action='entra-sign-in'").fetchone()[0], 0)
+
+    def test_restart_still_refuses_a_list_that_is_wrong(self):
+        other, subject, research = str(UUID(int=4)), "op08-tenant-second", "op08-tenant-research"
+        self.catalog.rotate(subject, "manager")
+        self.catalog.rotate(research, "manager")
+        with self.catalog.transaction(write=True) as db:
+            db.execute("INSERT INTO research_principals VALUES(?)", (research,))
+            before = [tuple(row) for row in db.execute("SELECT * FROM entra_subjects")]
+        self.catalog.revoke(research)
+        wrong = {"unknown account": {other: "op08-tenant-unknown"}, "disabled research account": {other: research},
+                 "malformed identifier": {"not-an-identifier": subject}, "same account twice": {OBJECT: SUBJECT, other: SUBJECT},
+                 "too many": {str(UUID(int=100 + n)): subject for n in range(17)}, "not a list of accounts": [OBJECT]}
+        for disabled in (False, True):
+            if disabled:
+                # A disabled account must not hide a conflict: this identity would otherwise sign in as its earlier account.
+                self.catalog.revoke(subject)
+            for name, bindings in {**wrong, "identity bound to another account": {OBJECT: subject}}.items():
+                with self.subTest(name=name, disabled=disabled), self.assertRaisesRegex(RuntimeError, "Entra configuration unavailable"):
+                    self.restart(bindings)
+            self.catalog.revoke(SUBJECT) if disabled else None
+        with self.assertRaisesRegex(RuntimeError, "Entra configuration unavailable"):
+            self.restart({other: SUBJECT})  # The disabled account is already bound to another identity.
+        with self.catalog.transaction() as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM entra_subjects")], before)

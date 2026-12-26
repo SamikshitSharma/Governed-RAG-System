@@ -129,34 +129,44 @@ class EntraIdentity:
         """Operator-only binding of one immutable account to an enabled local principal."""
         self.bind_principals({object_id: subject})
 
-    def bind_principals(self, bindings: Mapping[str, str]) -> None:
-        """Reject conflicting or unavailable bindings without partially applying them."""
+    def bind_principals(self, bindings: Mapping[str, str], *, skip_disabled: bool = False) -> int:
+        """Reject conflicting or unavailable bindings without partially applying them.
+
+        An account may be disabled after its binding was approved. With skip_disabled, that account does not stop the
+        others: it gets no new binding, and sign-in stays closed for it because _issue checks the catalog each time.
+        Conflicts are rejected for it too. Returns the number of skipped accounts.
+        """
+        skipped = 0
         try:
             with self.catalog.transaction(write=True) as db:
                 for object_id, subject in bindings.items():
                     object_id = _uuid(object_id)
-                    if not self._allowed_subject(db, subject):
+                    if self._allowed_subject(db, subject):
+                        db.execute(
+                            """INSERT INTO entra_subjects(tenant_id, object_id, subject) VALUES(?,?,?)
+                               ON CONFLICT(tenant_id, object_id) DO NOTHING""",
+                            (self.tenant_id, object_id, subject),
+                        )
+                    elif skip_disabled and self._allowed_subject(db, subject, enabled=False):
+                        skipped += 1
+                    else:
                         raise IdentityRejected("Principal is unavailable for federated sign-in.")
-                    db.execute(
-                        """INSERT INTO entra_subjects(tenant_id, object_id, subject) VALUES(?,?,?)
-                           ON CONFLICT(tenant_id, object_id) DO NOTHING""",
-                        (self.tenant_id, object_id, subject),
-                    )
-                    entry = db.execute(
-                        "SELECT subject FROM entra_subjects WHERE tenant_id=? AND object_id=?",
-                        (self.tenant_id, object_id),
-                    ).fetchone()
-                    if entry["subject"] != subject:
+                    wanted = (self.tenant_id, object_id, subject)
+                    if any(tuple(entry) != wanted for entry in db.execute(
+                        """SELECT tenant_id, object_id, subject FROM entra_subjects
+                           WHERE (tenant_id=? AND object_id=?) OR subject=?""", wanted,
+                    )):
                         raise IdentityRejected("Identity binding already exists.")
         except sqlite3.IntegrityError:
             raise IdentityRejected("Identity binding already exists.") from None
+        return skipped
 
     @staticmethod
-    def _allowed_subject(db: sqlite3.Connection, subject: str) -> bool:
+    def _allowed_subject(db: sqlite3.Connection, subject: str, *, enabled: bool = True) -> bool:
         entry = db.execute(
             """SELECT p.role FROM principals p LEFT JOIN research_principals r USING(subject)
-               WHERE p.subject=? AND p.enabled=1 AND r.subject IS NULL""",
-            (subject,),
+               WHERE p.subject=? AND p.enabled=? AND r.subject IS NULL""",
+            (subject, enabled),
         ).fetchone()
         return bool(entry and entry["role"] in ROLES_CONFIG["roles"])
 

@@ -1,0 +1,13 @@
+# Only for the free-size guest. The health checks stay the same, but a slow or CPU-limited machine gets more time to answer them.
+# With the normal 4 seconds, healthy containers were reported as unhealthy in the emulated guest and the interface was never started.
+x-patient: &patient
+  healthcheck:
+    interval: 30s
+    timeout: 30s
+    retries: 3
+    start_period: 600s
+    start_interval: 20s
+services:
+  edge: *patient
+  api: *patient
+  ui: *patient

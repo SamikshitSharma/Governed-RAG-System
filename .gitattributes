@@ -1,2 +1,4 @@
 /infra/private-pilot/*.sh text eol=lf
 /infra/private-pilot/*.service text eol=lf
+/infra/student-pilot/**/*.sh text eol=lf
+/infra/student-pilot/guest/* text eol=lf

@@ -1,0 +1,339 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "5621483406671946626"
+    }
+  },
+  "parameters": {
+    "operatorIpv6Prefix": {
+      "type": "string",
+      "minLength": 6,
+      "metadata": {
+        "description": "IPv6 network of the operator with its prefix length, for example 2001:db8:1:2::/64. Nothing else can reach SSH."
+      }
+    },
+    "sshPublicKey": {
+      "type": "securestring",
+      "metadata": {
+        "description": "SSH public key only."
+      }
+    },
+    "hostPrivateKey": {
+      "type": "securestring",
+      "metadata": {
+        "description": "Private SSH host key for the machine (ed25519, OpenSSH format, made for this one deployment). Its public half goes into known_hosts beforehand, so the first connection is already verified."
+      }
+    },
+    "hostPublicKey": {
+      "type": "string"
+    },
+    "deleteByUtc": {
+      "type": "string"
+    },
+    "stopAtUtc": {
+      "type": "string",
+      "defaultValue": "1830",
+      "minLength": 4,
+      "maxLength": 4,
+      "metadata": {
+        "description": "Daily stop time in UTC, HHmm. A stopped (deallocated) machine uses no compute hours; the disk stays."
+      }
+    },
+    "zone": {
+      "type": "string",
+      "defaultValue": "1",
+      "allowedValues": [
+        "1",
+        "2",
+        "3"
+      ]
+    },
+    "osDiskType": {
+      "type": "string",
+      "defaultValue": "Premium_LRS",
+      "allowedValues": [
+        "Premium_LRS",
+        "StandardSSD_LRS"
+      ],
+      "metadata": {
+        "description": "Premium_LRS at 64 GiB is size P6. The Microsoft student page does not say that it is free. Check it in the portal first."
+      }
+    },
+    "platformImageVersion": {
+      "type": "string",
+      "defaultValue": "24.04.202611301"
+    },
+    "prefix": {
+      "type": "string",
+      "defaultValue": "grag-pilot"
+    },
+    "adminUsername": {
+      "type": "string",
+      "defaultValue": "ragoperator"
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]"
+    }
+  },
+  "variables": {
+    "$fxv#0": "#cloud-config\n# First boot of the free-size guest (1 GiB). Tested offline in a 1 GiB QEMU guest; see ../guest-test.\n# The state gets its own partition at the end of the one operating system disk, so no second disk is needed.\nbootcmd:\n  - |\n    set -eu\n    if [ ! -e /dev/disk/by-partlabel/grag-state ]; then\n      root=$(findmnt -no SOURCE /); disk=/dev/$(lsblk -no PKNAME \"$root\")\n      sfdisk --relocate gpt-bak-std \"$disk\" || sgdisk -e \"$disk\"\n      sectors=$(blockdev --getsz \"$disk\"); start=$(( (sectors - 8 * 2097152 - 2048) / 2048 * 2048 ))\n      echo \"start=$start, size=$((8 * 2097152)), type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=grag-state\" | sfdisk --append --force --no-reread \"$disk\"\n      partx -u \"$disk\" || partx -a \"$disk\"; udevadm settle\n    fi\n# growpart then extends the root file system up to that partition.\n# archive.ubuntu.com also answers on IPv6. The usual Azure mirror (azure.archive.ubuntu.com) does not, and this guest has no IPv4 way out.\napt:\n  primary: [{arches: [default], uri: \"http://archive.ubuntu.com/ubuntu\"}]\n  security: [{arches: [default], uri: \"http://security.ubuntu.com/ubuntu\"}]\npackage_update: true\npackages: [docker.io, docker-compose-v2, openssl]\nwrite_files:\n  - path: /etc/docker/daemon.json\n    content: |\n      {\"log-driver\": \"local\", \"live-restore\": false, \"ipv6\": false}\n  - path: /etc/ssh/sshd_config.d/10-governed-rag.conf\n    content: |\n      PasswordAuthentication no\n      PermitRootLogin no\n      AllowAgentForwarding no\n      X11Forwarding no\n      GatewayPorts no\n  - path: /etc/sysctl.d/60-governed-rag.conf\n    content: |\n      vm.swappiness=10\n  - path: /etc/systemd/journald.conf.d/governed-rag.conf\n    content: |\n      [Journal]\n      SystemMaxUse=100M\n      RuntimeMaxUse=16M\n# 1 GiB of swap on the free disk is a reserve for package updates, not for normal service. The guest test reports how much is used.\nswap: {filename: /swapfile, size: 1073741824, maxsize: 1073741824}\nruncmd:\n  - [systemctl, disable, --now, snapd.service, snapd.socket, snapd.seeded.service]\n  - [systemctl, mask, snapd.service, snapd.socket]\n  - [systemctl, disable, --now, ModemManager.service, udisks2.service, multipathd.service, multipathd.socket]\n  - [touch, /var/lib/governed-rag-cloud-init-done]\n",
+    "hostKeys": "[format('ssh_keys:\n  ed25519_private: |\n    {0}\n  ed25519_public: {1}\n', replace(trim(replace(parameters('hostPrivateKey'), '\r', '')), '\n', '\n    '), trim(parameters('hostPublicKey')))]",
+    "tags": {
+      "workload": "governed-rag-private-pilot",
+      "deleteByUtc": "[parameters('deleteByUtc')]"
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/networkWatchers",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}-watcher', parameters('prefix'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}-nsg', parameters('prefix'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "securityRules": [
+          {
+            "name": "operator-ssh-ipv6",
+            "properties": {
+              "priority": 100,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourceAddressPrefix": "[parameters('operatorIpv6Prefix')]",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "*",
+              "destinationPortRange": "22"
+            }
+          },
+          {
+            "name": "deny-other-inbound",
+            "properties": {
+              "priority": 200,
+              "direction": "Inbound",
+              "access": "Deny",
+              "protocol": "*",
+              "sourceAddressPrefix": "*",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "*",
+              "destinationPortRange": "*"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}-net', parameters('prefix'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.71.0.0/24",
+            "fd71:6a3c:9e10::/48"
+          ]
+        },
+        "subnets": [
+          {
+            "name": "pilot",
+            "properties": {
+              "addressPrefixes": [
+                "10.71.0.0/27",
+                "fd71:6a3c:9e10::/64"
+              ],
+              "defaultOutboundAccess": false,
+              "networkSecurityGroup": {
+                "id": "[resourceId('Microsoft.Network/networkSecurityGroups', format('{0}-nsg', parameters('prefix')))]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkSecurityGroups', format('{0}-nsg', parameters('prefix')))]",
+        "[resourceId('Microsoft.Network/networkWatchers', format('{0}-watcher', parameters('prefix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}-ipv6', parameters('prefix'))]",
+      "location": "[parameters('location')]",
+      "zones": [
+        "[parameters('zone')]"
+      ],
+      "sku": {
+        "name": "Standard",
+        "tier": "Regional"
+      },
+      "tags": "[variables('tags')]",
+      "properties": {
+        "publicIPAllocationMethod": "Static",
+        "publicIPAddressVersion": "IPv6"
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}-nic', parameters('prefix'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "ipv4-inside-only",
+            "properties": {
+              "primary": true,
+              "privateIPAddressVersion": "IPv4",
+              "privateIPAllocationMethod": "Dynamic",
+              "subnet": {
+                "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', format('{0}-net', parameters('prefix'))), '2024-05-01').subnets[0].id]"
+              }
+            }
+          },
+          {
+            "name": "ipv6",
+            "properties": {
+              "primary": false,
+              "privateIPAddressVersion": "IPv6",
+              "privateIPAllocationMethod": "Dynamic",
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', format('{0}-ipv6', parameters('prefix')))]",
+                "properties": {
+                  "deleteOption": "Delete"
+                }
+              },
+              "subnet": {
+                "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', format('{0}-net', parameters('prefix'))), '2024-05-01').subnets[0].id]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', format('{0}-ipv6', parameters('prefix')))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('{0}-net', parameters('prefix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2024-11-01",
+      "name": "[parameters('prefix')]",
+      "location": "[parameters('location')]",
+      "zones": [
+        "[parameters('zone')]"
+      ],
+      "tags": "[variables('tags')]",
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "Standard_B2ats_v2"
+        },
+        "osProfile": {
+          "computerName": "[parameters('prefix')]",
+          "adminUsername": "[parameters('adminUsername')]",
+          "customData": "[base64(format('{0}{1}', variables('$fxv#0'), variables('hostKeys')))]",
+          "linuxConfiguration": {
+            "disablePasswordAuthentication": true,
+            "ssh": {
+              "publicKeys": [
+                {
+                  "path": "[format('/home/{0}/.ssh/authorized_keys', parameters('adminUsername'))]",
+                  "keyData": "[parameters('sshPublicKey')]"
+                }
+              ]
+            }
+          }
+        },
+        "securityProfile": {
+          "securityType": "TrustedLaunch",
+          "uefiSettings": {
+            "secureBootEnabled": true,
+            "vTpmEnabled": true
+          }
+        },
+        "storageProfile": {
+          "imageReference": {
+            "publisher": "Canonical",
+            "offer": "ubuntu-24_04-lts",
+            "sku": "server",
+            "version": "[parameters('platformImageVersion')]"
+          },
+          "osDisk": {
+            "name": "[format('{0}-os', parameters('prefix'))]",
+            "createOption": "FromImage",
+            "diskSizeGB": 64,
+            "deleteOption": "Delete",
+            "managedDisk": {
+              "storageAccountType": "[parameters('osDiskType')]"
+            }
+          }
+        },
+        "networkProfile": {
+          "networkInterfaces": [
+            {
+              "id": "[resourceId('Microsoft.Network/networkInterfaces', format('{0}-nic', parameters('prefix')))]",
+              "properties": {
+                "primary": true,
+                "deleteOption": "Delete"
+              }
+            }
+          ]
+        },
+        "diagnosticsProfile": {
+          "bootDiagnostics": {
+            "enabled": false
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkInterfaces', format('{0}-nic', parameters('prefix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.DevTestLab/schedules",
+      "apiVersion": "2018-09-15",
+      "name": "[format('shutdown-computevm-{0}', parameters('prefix'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "targetResourceId": "[resourceId('Microsoft.Compute/virtualMachines', parameters('prefix'))]",
+        "taskType": "ComputeVmShutdownTask",
+        "status": "Enabled",
+        "timeZoneId": "UTC",
+        "dailyRecurrence": {
+          "time": "[parameters('stopAtUtc')]"
+        },
+        "notificationSettings": {
+          "status": "Disabled",
+          "timeInMinutes": 30
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Compute/virtualMachines', parameters('prefix'))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "vmName": {
+      "type": "string",
+      "value": "[parameters('prefix')]"
+    },
+    "sshAddress": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Network/publicIPAddresses', format('{0}-ipv6', parameters('prefix'))), '2024-05-01').ipAddress]"
+    }
+  }
+}

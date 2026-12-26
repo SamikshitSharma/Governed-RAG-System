@@ -1,10 +1,13 @@
 #!/bin/sh
-# Run only as root in the disposable, network-disabled Linux API image.
+# Run only as root in a disposable Linux container without network. The API image has no shell any more: use the pinned Python 3.11 image of
+# secure_release/Dockerfile.api with the Python packages of the API image, and mount the source at /app read-only.
 # Mount infra/private-pilot at /pilot read-only and this file at /verify-pilot.sh read-only.
+# --start-fails and --start-skipped check that a release that does not run is reported as a failure, although "systemctl enable" and, in the second
+# case, also "systemctl start" end with 0.
 set -eu
 umask 077
 case "${1:-}" in
-    ""|--prepare-only) ;;
+    ""|--prepare-only|--start-fails|--start-skipped) ;;
     *) exit 2 ;;
 esac
 export PILOT_CONTRACT_MODE="${1:-}"
@@ -20,7 +23,7 @@ WORK=$(mktemp -d)
 export WORK
 mkdir "$WORK/bin" "$WORK/bundle" "$WORK/bundle/pilot-seed" /home/ragoperator
 useradd --no-create-home ragoperator
-cp /pilot/verify-host.sh /pilot/backup_archive.py /pilot/governed-rag-private-pilot.service "$WORK/bundle"
+cp /pilot/verify-host.sh /pilot/check-release.sh /pilot/backup_archive.py /pilot/governed-rag-private-pilot.service "$WORK/bundle"
 cd "$WORK/bundle"
 touch api.tar ui.tar edge.tar compose.yaml
 openssl req -x509 -newkey rsa:3072 -nodes -keyout "$WORK/recipient.key" -out recipient-cert.pem \
@@ -63,7 +66,7 @@ with closing(sqlite3.connect(seed / LEDGER)) as db, db:
     "ledger_sha256": ledger_fingerprint(seed / LEDGER), "research_sha256": sha256(seed / RESEARCH),
 }))
 PY
-sha256sum api.tar ui.tar edge.tar compose.yaml verify-host.sh backup_archive.py recipient-cert.pem \
+sha256sum api.tar ui.tar edge.tar compose.yaml verify-host.sh check-release.sh backup_archive.py recipient-cert.pem \
     pilot-images.env governed-rag-private-pilot.service pilot-seed/* >SHA256SUMS
 
 cat >"$WORK/bin/shim" <<'SHIM'
@@ -90,10 +93,19 @@ case "${0##*/}" in
             "-rn -M /srv/governed-state -o FSTYPE") echo ext4 ;;
             *) exit 1 ;;
         esac ;;
-    systemctl) printf '%s\n' "$*" >>"$WORK/service-calls" ;;
+    systemctl)
+        if [ "$*" = "is-active governed-rag-private-pilot" ]; then
+            case "$PILOT_CONTRACT_MODE" in --start-fails) echo failed ;; --start-skipped) echo inactive ;; *) echo active ;; esac
+            exit 0
+        fi
+        case "$1" in start|enable|stop|daemon-reload) ;; *) exit 1 ;; esac
+        printf '%s\n' "$*" >>"$WORK/service-calls"
+        if [ "$PILOT_CONTRACT_MODE $*" = "--start-fails start governed-rag-private-pilot" ]; then exit 1; fi ;;
     docker)
         case "$1" in
             compose) test "$*" = "compose version" ;;
+            ps) printf '%s\n' api edge ui ;;  # The healthy services of the release.
+            inspect) : ;;                      # The edge has no TLS certificate mounted.
             load) test "$2" = --input; test -f "$3" ;;
             image)
                 test "$2 $3 $4" = "inspect --format {{.Id}}"
@@ -134,8 +146,24 @@ done
 PATH="$WORK/bin:$PATH"
 export PATH
 
+# Stands in for the running release: the page and the health address answer, and a request without a token is refused.
+python - <<'PY' &
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Release(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response({"/": 200, "/api/health": 200, "/api/session": 401}[self.path])
+        self.end_headers()
+
+    def log_message(self, *arguments):
+        pass
+
+HTTPServer(("127.0.0.1", 3010), Release).serve_forever()
+PY
+
 # Isolate the block-device predicate from host disks. Child verifier invocations
 # stay real and receive only variables exported by the respective guest scripts.
+result=0
 (
     test() {
         if [ "$*" = "-b /dev/fixture-lun" ]; then return 0; fi
@@ -147,7 +175,22 @@ export PATH
         set -- "$WORK/bundle"
     fi
     . /pilot/bootstrap-guest.sh
-)
+) >"$WORK/bootstrap.log" 2>&1 & wait $! || result=$?
+cat "$WORK/bootstrap.log"
+last=$(tail -n 1 "$WORK/bootstrap.log")
+case "$PILOT_CONTRACT_MODE" in
+    --start-*)
+        test "$result" = 1
+        case "$last" in "BOOTSTRAP_FAILED installed and enabled, but not running:"*) ;; *) exit 1 ;; esac
+        if grep -q BOOTSTRAP_COMPLETE "$WORK/bootstrap.log"; then exit 1; fi
+        set -- /var/log/governed-rag/not-ready-*.txt
+        test "$#" = 1
+        test "$(stat -c '%a %u' "$1")" = '600 0'
+        printf '%s\n' 'Pilot guest contract passed: a release that does not run is reported as a failure.'
+        exit 0 ;;
+    --prepare-only) test "$result $last" = '0 BOOTSTRAP_COMPLETE installed, not started' ;;
+    *) test "$result $last" = '0 BOOTSTRAP_COMPLETE installed, started and answering' ;;
+esac
 /bin/sh /pilot/backup-guest.sh
 python /pilot/backup_archive.py open /home/ragoperator/pilot-backup.cms "$WORK/recovered" \
     "$WORK/bundle/recipient-cert.pem" "$WORK/recipient.key"
@@ -172,7 +215,7 @@ for root in (live, recovered):
         assert actor is not None and actor.subject == f"op08-pilot-{role}" and actor.role == role and not actor.research
 expected = ["start docker", "daemon-reload"]
 if os.environ["PILOT_CONTRACT_MODE"] != "--prepare-only":
-    expected.append("enable --now governed-rag-private-pilot")
+    expected += ["enable governed-rag-private-pilot", "start governed-rag-private-pilot"]
 expected.append("stop governed-rag-private-pilot")
 assert Path(os.environ["WORK"], "service-calls").read_text().splitlines() == expected
 assert stat.S_IMODE(Path("/home/ragoperator/pilot-backup.cms").stat().st_mode) == 0o600

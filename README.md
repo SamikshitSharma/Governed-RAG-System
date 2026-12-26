@@ -14,7 +14,8 @@ Governed RAG is a dissertation research application for role-scoped access to sy
 | `app/` | Workbench, authenticated views and same-origin API proxy |
 | `api/`, `enterprise/`, `modern_rag/` | Identity, catalog, query delivery and governed retrieval |
 | `secure_release/` | Linux image definitions, Compose, offline state and recovery |
-| `infra/private-pilot/` | Historical private Azure acceptance and lifecycle assets |
+| `infra/student-pilot/` | One-disk Azure student pilot: templates, guest setup, limits and removal, refused without a new approval |
+| `infra/private-pilot/` | Earlier two-disk private Azure mode, which costs money, with its host checks and backup |
 | `experiments/` | Offline evaluation and blinded review tooling |
 | `tests/` | Governance, authorization, catalog, identity, research and regression checks |
 

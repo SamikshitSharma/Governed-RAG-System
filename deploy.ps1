@@ -1,5 +1,9 @@
 $ErrorActionPreference = "Stop"
 
+# Historical script: it creates paid Azure resources and has no cost or approval check. It stops here, before it reads any key or calls Azure.
+# There is no switch to get past this on purpose. The maintained pilot is in infra/student-pilot.
+throw "deploy.ps1 is retired and did nothing. It would create paid Azure resources without an approval. See infra/README.md."
+
 function Get-DeploymentValue {
     param(
         [Parameter(Mandatory = $true)][string]$Name,

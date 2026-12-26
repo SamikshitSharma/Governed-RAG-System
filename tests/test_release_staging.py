@@ -137,6 +137,14 @@ class ReleaseStagingTests(unittest.TestCase):
             self.assertIn("    healthcheck:\n      test:", block, name)
             self.assertNotIn("disable:", block)
 
+    def test_no_health_check_gives_up_before_the_start_command_does(self):
+        # Docker calls a container unhealthy after its start period and three failed checks, and `up --wait` then ends at once.
+        unit = (ROOT / "infra" / "private-pilot" / "governed-rag-private-pilot.service").read_text(encoding="utf-8")
+        wait, whole = (int(re.search(name + r"[ =](\d+)\b", unit)[1]) for name in ("--wait-timeout", "TimeoutStartSec"))
+        self.assertLess(wait, whole)
+        for name, block in self.compose()[1].items():
+            self.assertEqual([int(s) for s in re.findall(r"^      start_period: (\d+)s$", block, re.MULTILINE)], [wait], name)
+
     def test_the_file_that_next_generates_is_not_a_build_input(self):
         self.assertNotIn("next-env.d.ts", UI)
         self.assertNotIn("next-env.d.ts", (ROOT / "secure_release" / "Dockerfile.ui").read_text(encoding="utf-8"))
